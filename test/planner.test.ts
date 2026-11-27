@@ -1,0 +1,11 @@
+import { test } from 'node:test';
+import assert from 'node:assert/strict';
+import { Planner, PlannerError } from '../src/planner.ts';
+const first = { title: 'Study', start: 1000, end: 2000 };
+const status = (n: number) => (e: unknown) => e instanceof PlannerError && e.status === n;
+test('creates sorted sessions and permits touching endpoints', () => { const p = new Planner(); p.create({ ...first, start: 2000, end: 3000 }); p.create(first); assert.deepEqual(p.list().map(s => s.start), [1000, 2000]); });
+test('rejects overlaps without modifying state', () => { const p = new Planner(); p.create(first); assert.throws(() => p.create({ ...first, start: 1500 }), status(409)); assert.equal(p.list().length, 1); });
+test('rejects invalid inputs', () => { const p = new Planner(); for (const x of [null, {}, {...first, title: ' '}, {...first, end: 1000}, {...first, start: NaN}]) assert.throws(() => p.create(x), status(400)); });
+test('optimistic concurrency rejects stale updates and deletes', () => { const p = new Planner(); const s = p.create(first); const next = p.update(s.id, s.version, {...first, title: 'Math'}); assert.equal(next.version, 2); assert.throws(() => p.update(s.id, 1, first), status(409)); assert.throws(() => p.delete(s.id, 1), status(409)); p.delete(s.id, 2); assert.deepEqual(p.list(), []); });
+test('returned records cannot mutate internal state', () => { const p = new Planner(); const s = p.create(first); s.title = 'changed'; p.list()[0].title = 'changed'; assert.equal(p.list()[0].title, 'Study'); });
+test('update overlap and unknown ids', () => { const p = new Planner(); const s = p.create(first); p.create({...first,start: 2000,end: 3000}); assert.throws(() => p.update(s.id, 1, {...first,end: 2500}), status(409)); assert.throws(() => p.delete('missing',1), status(404)); });
