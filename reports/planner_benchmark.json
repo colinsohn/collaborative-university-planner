@@ -1,0 +1,36 @@
+{
+  "benchmark": "collaborative-university-planner-http-api",
+  "storage": "postgres",
+  "node_version": "v20.20.2",
+  "create_sessions": {
+    "ops": 200,
+    "wall_ms": 1115.727,
+    "ops_per_sec": 179.26,
+    "p50_ms": 4.718,
+    "p95_ms": 10.646,
+    "p99_ms": 16.613
+  },
+  "optimistic_updates": {
+    "ops": 200,
+    "wall_ms": 976.336,
+    "ops_per_sec": 204.85,
+    "p50_ms": 4.414,
+    "p95_ms": 8.772,
+    "p99_ms": 12.097
+  },
+  "list_sessions": {
+    "ops": 50,
+    "rows_per_list": 200,
+    "wall_ms": 387.529,
+    "ops_per_sec": 129.02,
+    "p50_ms": 5.589,
+    "p95_ms": 16.342
+  },
+  "concurrent_overlap_race": {
+    "concurrent_requests": 16,
+    "created_201": 1,
+    "conflicts_409": 15,
+    "wall_ms": 224.377
+  },
+  "scope": "loopback HTTP + PostgreSQL btree_gist exclusion constraints and scrypt bearer auth"
+}

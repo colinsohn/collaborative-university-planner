@@ -7,8 +7,23 @@ on:
     branches: [main]
 
 jobs:
-  node-verify:
+  node-postgres-verify:
     runs-on: ubuntu-latest
+    services:
+      postgres:
+        image: postgres:16
+        env:
+          POSTGRES_USER: planner
+          POSTGRES_PASSWORD: planner_ci_password
+          POSTGRES_DB: planner_test
+        ports:
+          - 5432:5432
+        options: >-
+          --health-cmd="pg_isready -U planner -d planner_test"
+          --health-interval=5s
+          --health-timeout=5s
+          --health-retries=10
+
     steps:
       - name: Checkout repository
         uses: actions/checkout@v4
@@ -19,11 +34,23 @@ jobs:
           node-version: '22'
           cache: 'npm'
 
-      - name: Install pinned tooling
+      - name: Install pinned dependencies
         run: npm ci
 
-      - name: Run whole-project TypeScript typecheck
+      - name: Run whole-project strict TypeScript typecheck
         run: npm run typecheck
 
-      - name: Run domain and HTTP integration tests
-        run: npm test
+      - name: Build compiled JavaScript bundle
+        run: npm run build
+
+      - name: Run PostgreSQL migrations, domain, auth, HTTP & concurrency tests
+        env:
+          DATABASE_URL: postgres://planner:planner_ci_password@127.0.0.1:5432/planner_test
+        run: |
+          npm run migrate
+          npm test
+
+      - name: Run PostgreSQL HTTP benchmark smoke check
+        env:
+          DATABASE_URL: postgres://planner:planner_ci_password@127.0.0.1:5432/planner_test
+        run: npm run benchmark -- --sessions 50 --race 8

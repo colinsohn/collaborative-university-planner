@@ -6,9 +6,9 @@
 - [x] Pinned TypeScript (`5.7.3`) and `@types/node` (`22.13.4`) with whole-project strict typechecking (`tsconfig.json`, `npm run typecheck`) and lockfile (`package-lock.json`).
 - [x] Domain and HTTP integration test suite (`test/planner.test.ts`, `test/server.test.ts`), API contract documentation (`ARCHITECTURE.md`), and GitHub Actions CI (`.github/workflows/ci.yml`).
 
-## Phase 2 — Persistent Planner MVP Release (Target Dec 20, 2026)
-- [ ] PostgreSQL schema migrations and transaction-safe version/conflict enforcement (`SERIALIZABLE` / exclusion constraint or row-locked interval checks).
-- [ ] User authentication, per-user calendar isolation, authorization guards, and security regression tests.
+## Phase 2 — Persistent Planner MVP Release (Completed Dec 8, 2026)
+- [x] **Dec 8**: PostgreSQL schema migrations (`db/migrations/001_initial_schema.sql`, `src/db/migrate.ts` with `pg_advisory_xact_lock`) and transaction-safe version + half-open `[start, end)` conflict enforcement via `btree_gist` `EXCLUDE USING gist (user_id WITH =, int8range(start_ms, end_ms, '[)') WITH &&)` (`src/pg_store.ts`), verified under concurrent overlapping create (`12`-way) and optimistic update (`8`-way) races.
+- [x] **Dec 8**: User authentication (`scrypt` salted password hashing with `timingSafeEqual` + SHA-256 hashed bearer tokens with TTL & `/auth/logout` revocation in `src/auth.ts`), strict per-user calendar isolation (`404` on cross-user access), security headers (`no-store`, `nosniff`, `DENY`), PostgreSQL CI service container, and reproducible PostgreSQL HTTP benchmark (`reports/planner_benchmark.json`).
 
 ## Phase 3 — Long-Term Sustained Flagship Development (Dec 2026 – Mar 2027)
 - [ ] **Month 1 (Dec–Jan)**: React calendar UI, accessible keyboard-navigable session editor, authentication, and PostgreSQL persistence.
