@@ -1,26 +1,37 @@
 {
   "name": "collaborative-university-planner",
-  "version": "0.2.0",
+  "version": "0.3.0",
   "private": true,
   "type": "module",
   "engines": {
     "node": ">=20.11"
   },
   "scripts": {
-    "typecheck": "tsc --noEmit -p tsconfig.json",
-    "build": "tsc -p tsconfig.build.json",
+    "typecheck": "tsc --noEmit -p tsconfig.json && tsc --noEmit -p tsconfig.web.json",
+    "build:api": "tsc -p tsconfig.build.json",
+    "build:web": "vite build",
+    "build": "npm run build:api && npm run build:web",
+    "dev:web": "vite",
     "test": "npm run build && node --test dist/test/*.test.js",
     "test:pg": "npm run build && node dist/scripts/run_pg_tests.js",
-    "migrate": "npm run build && node dist/src/db/migrate.js",
+    "migrate": "npm run build:api && node dist/src/db/migrate.js",
     "start": "npm run build && node dist/src/server.js",
-    "benchmark": "npm run build && node dist/scripts/benchmark.js"
+    "benchmark": "npm run build:api && node dist/scripts/benchmark.js",
+    "audit:ui": "npm run build && node dist/scripts/ui_audit.js"
   },
   "dependencies": {
-    "pg": "^8.20.0"
+    "pg": "^8.20.0",
+    "react": "19.1.0",
+    "react-dom": "19.1.0"
   },
   "devDependencies": {
     "@types/node": "22.13.4",
     "@types/pg": "^8.20.0",
-    "typescript": "5.7.3"
+    "@types/react": "19.1.2",
+    "@types/react-dom": "19.1.2",
+    "@vitejs/plugin-react": "4.4.1",
+    "happy-dom": "21.0.4",
+    "typescript": "5.7.3",
+    "vite": "6.4.6"
   }
 }

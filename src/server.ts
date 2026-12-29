@@ -1,4 +1,6 @@
-import { createServer, type IncomingMessage, type Server } from 'node:http';
+import { existsSync, readFileSync, statSync } from 'node:fs';
+import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
+import { extname, resolve, sep } from 'node:path';
 import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { extractBearerToken } from './auth.ts';
@@ -9,6 +11,79 @@ import { PlannerError } from './planner.ts';
 import type { PlannerStore, User } from './store.ts';
 
 const MAX_BODY_BYTES = 16_384;
+
+const WEB_CSP =
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+
+const STATIC_MIME_TYPES: Record<string, string> = {
+  '.html': 'text/html; charset=utf-8',
+  '.js': 'text/javascript; charset=utf-8',
+  '.css': 'text/css; charset=utf-8',
+  '.json': 'application/json; charset=utf-8',
+  '.map': 'application/json; charset=utf-8',
+  '.svg': 'image/svg+xml',
+  '.ico': 'image/x-icon',
+};
+
+export interface PlannerServerOptions {
+  staticDir?: string;
+}
+
+function tryServeStatic(
+  staticRoot: string,
+  pathname: string,
+  res: ServerResponse,
+): boolean {
+  let targetPath: string | null = null;
+  let cacheControl = 'no-store';
+
+  if (pathname === '/' || pathname === '/index.html') {
+    targetPath = resolve(staticRoot, 'index.html');
+  } else if (pathname.startsWith('/assets/')) {
+    let decoded: string;
+    try {
+      decoded = decodeURIComponent(pathname.slice('/assets/'.length));
+    } catch {
+      return false;
+    }
+    if (!decoded || decoded.includes('\0') || decoded.includes('\\')) {
+      return false;
+    }
+    const assetsRoot = resolve(staticRoot, 'assets');
+    const candidate = resolve(assetsRoot, decoded);
+    if (!candidate.startsWith(assetsRoot + sep)) {
+      return false;
+    }
+    targetPath = candidate;
+    cacheControl = 'public, max-age=31536000, immutable';
+  } else {
+    return false;
+  }
+
+  if (!existsSync(targetPath)) {
+    return false;
+  }
+  const stat = statSync(targetPath);
+  if (!stat.isFile()) {
+    return false;
+  }
+  const contentType = STATIC_MIME_TYPES[extname(targetPath).toLowerCase()];
+  if (!contentType) {
+    return false;
+  }
+
+  const payload = readFileSync(targetPath);
+  res.writeHead(200, {
+    'Content-Type': contentType,
+    'Cache-Control': cacheControl,
+    'Content-Security-Policy': WEB_CSP,
+    'X-Content-Type-Options': 'nosniff',
+    'X-Frame-Options': 'DENY',
+    'Referrer-Policy': 'no-referrer',
+  });
+  res.end(payload);
+  return true;
+}
 
 async function readJsonObject(req: IncomingMessage): Promise<Record<string, unknown>> {
   const parts: Buffer[] = [];
@@ -48,7 +123,12 @@ async function requireAuth(
   return { user, token };
 }
 
-export function createPlannerServer(store: PlannerStore): Server {
+export function createPlannerServer(
+  store: PlannerStore,
+  options?: PlannerServerOptions,
+): Server {
+  const staticRoot = options?.staticDir ? resolve(options.staticDir) : null;
+
   return createServer(async (req, res) => {
     function send(status: number, data?: unknown): void {
       res.writeHead(status, {
@@ -62,6 +142,10 @@ export function createPlannerServer(store: PlannerStore): Server {
 
     try {
       const path = new URL(req.url ?? '/', 'http://localhost').pathname;
+
+      if (req.method === 'GET' && staticRoot && tryServeStatic(staticRoot, path, res)) {
+        return;
+      }
 
       if (req.method === 'GET' && path === '/health') {
         try {
@@ -139,10 +223,14 @@ async function startCli(): Promise<void> {
     await runMigrations(pool);
     activeStore = new PostgresPlannerStore(pool);
   }
-  const activeServer = createPlannerServer(activeStore);
+  const defaultStaticDir = resolve(process.cwd(), 'dist/public');
+  const staticDir =
+    process.env.STATIC_DIR ??
+    (existsSync(resolve(defaultStaticDir, 'index.html')) ? defaultStaticDir : undefined);
+  const activeServer = createPlannerServer(activeStore, { staticDir });
   activeServer.listen(port, host, () => {
     console.log(
-      `Planner API listening on http://${host}:${port} (storage=${activeStore.storageType})`,
+      `Planner server listening on http://${host}:${port} (storage=${activeStore.storageType}, ui=${staticDir ? 'enabled' : 'disabled'})`,
     );
   });
 }

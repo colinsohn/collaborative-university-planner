@@ -8,5 +8,13 @@
     "rootDir": ".",
     "sourceMap": true
   },
-  "include": ["src/**/*.ts", "test/**/*.ts", "scripts/**/*.ts"]
+  "include": [
+    "src/**/*.ts",
+    "test/**/*.ts",
+    "test/**/*.tsx",
+    "scripts/**/*.ts",
+    "web/src/**/*.ts",
+    "web/src/**/*.tsx"
+  ],
+  "exclude": ["web/src/main.tsx"]
 }

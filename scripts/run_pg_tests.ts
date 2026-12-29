@@ -10,6 +10,7 @@ function parseArg(name: string): string | undefined {
 
 const useEphemeral = process.argv.includes('--ephemeral-pg');
 const benchReport = parseArg('--benchmark-report');
+const uiAuditReport = parseArg('--ui-audit-report');
 const explicitUrl = parseArg('--database-url') ?? process.env.DATABASE_URL;
 
 const pgEnv = { ...process.env, LC_ALL: 'C' };
@@ -50,9 +51,11 @@ try {
     [
       '--test',
       'dist/test/auth.test.js',
+      'dist/test/calendar.test.js',
       'dist/test/planner.test.js',
       'dist/test/postgres.integration.test.js',
       'dist/test/server.test.js',
+      'dist/test/ui.integration.test.js',
     ],
     testEnv,
   );
@@ -61,6 +64,14 @@ try {
     runOrThrow(
       process.execPath,
       ['dist/scripts/benchmark.js', '--sessions', '200', '--race', '16', '--report', benchReport],
+      testEnv,
+    );
+  }
+
+  if (uiAuditReport) {
+    runOrThrow(
+      process.execPath,
+      ['dist/scripts/ui_audit.js', '--report', uiAuditReport],
       testEnv,
     );
   }

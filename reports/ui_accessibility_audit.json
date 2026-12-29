@@ -1,0 +1,43 @@
+{
+  "audit": "collaborative-university-planner-web-ui-and-static-security",
+  "storage": "postgres",
+  "node_version": "v20.20.2",
+  "bundle": {
+    "index_html_bytes": 494,
+    "assets": [
+      {
+        "file": "index-CtE7xynk.css",
+        "raw_bytes": 6130,
+        "gzip_bytes": 1812
+      },
+      {
+        "file": "index-Sh4_ShI2.js",
+        "raw_bytes": 207617,
+        "gzip_bytes": 65400
+      }
+    ],
+    "total_raw_bytes": 213747,
+    "total_gzip_bytes": 67212
+  },
+  "http_security": {
+    "index_status": 200,
+    "asset_status": 200,
+    "traversal_status": 404,
+    "content_security_policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "x_frame_options": "DENY",
+    "x_content_type_options": "nosniff",
+    "referrer_policy": "no-referrer",
+    "index_cache_control": "no-store",
+    "asset_cache_control": "public, max-age=31536000, immutable"
+  },
+  "measured_latency_ms": {
+    "index_html_get": 49.002,
+    "js_bundle_get": 19.243,
+    "full_auth_crud_logout_flow": 312.514
+  },
+  "verified_flow": {
+    "health_storage": "postgres",
+    "sessions_listed": 1,
+    "updated_version": 2
+  }
+}

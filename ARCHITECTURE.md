@@ -1,10 +1,10 @@
 # Architecture & API Contract (`collaborative-university-planner`)
 
-## 1. Current Scope (Phase 2 Persistent Planner MVP Release Complete)
+## 1. Current Scope (Phase 3 Month 1 — Full-Stack React Calendar UI + PostgreSQL Backend)
 
-This repository implements an **authenticated, per-user isolated TypeScript/Node.js study-session scheduling API backed by PostgreSQL (`btree_gist` exclusion constraints)** alongside a zero-setup in-memory store (`MemoryPlannerStore`) for offline development and unit tests.
+This repository implements an **authenticated, per-user isolated full-stack study-session planner**: a TypeScript/Node.js HTTP API backed by PostgreSQL (`btree_gist` exclusion constraints for half-open `[start, end)` non-overlap enforcement), paired with an **accessible React 19 + Vite weekly calendar UI and keyboard-navigable session editor** served from the same origin under strict Content-Security-Policy headers, plus a zero-setup in-memory store (`MemoryPlannerStore`) for offline development and unit tests.
 
-> **Truthful Status**: Phase 2 delivers persistent PostgreSQL storage, idempotent schema migrations, `scrypt` password hashing, SHA-256 hashed bearer tokens with revocation and TTL, per-user calendar isolation, and concurrent conflict enforcement. A React calendar UI, multi-user shared study groups, and WebSocket live updates remain scheduled in Phase 3. The server defaults to loopback (`127.0.0.1`) and must sit behind TLS before any external exposure.
+> **Truthful Status**: Phase 3 Month 1 delivers the full single-user calendar UI (`web/src/`), WAI-ARIA `role="grid"` roving-tabindex keyboard navigation, live half-open conflict preview, optimistic stale-version conflict recovery (`Reload latest sessions`), authentication (`scrypt` + SHA-256 hashed bearer tokens), strict CSP static serving, and PostgreSQL `btree_gist` persistence. Multi-user study-group membership, invitations, WebSocket live updates, and consent-gated iCal/Google Calendar export remain scheduled in Phase 3 Months 2–3 (`ROADMAP.md`). The server defaults to loopback (`127.0.0.1`) and must sit behind TLS before any external exposure.
 
 ## 2. Domain & Concurrency Invariants (`src/planner.ts`, `db/migrations/001_initial_schema.sql`, `src/pg_store.ts`)
 
@@ -51,3 +51,16 @@ This repository implements an **authenticated, per-user isolated TypeScript/Node
 | `POST /sessions` | Bearer | `{"title": string, "start": number, "end": number}` | `201 Created` `StudySession` | `400`, `401`, `409`, `413` |
 | `PUT /sessions/:id` | Bearer | `{"title": string, "start": number, "end": number, "version": number}` | `200 OK` `StudySession` (`version + 1`) | `400`, `401`, `404`, `409`, `413` |
 | `DELETE /sessions/:id` | Bearer | `{"version": number}` | `204 No Content` | `400`, `401`, `404`, `409`, `413` |
+| `GET /`, `GET /index.html` | Public | None (when `dist/public` exists) | `200 OK` React SPA HTML (`Cache-Control: no-store`) | `404` |
+| `GET /assets/:file` | Public | None (allowlisted extensions inside `dist/public/assets`) | `200 OK` immutable content-hashed JS/CSS bundle | `404` |
+
+## 5. React Calendar UI, Accessibility & Static Serving (`web/src/`, `src/server.ts`)
+
+- **WAI-ARIA Weekly Calendar Grid (`web/src/components/WeekCalendarGrid.tsx`, `web/src/calendar.ts`)**:
+  - 7-day Monday-anchored weekly grid (`role="grid"`, `role="gridcell"`) with roving `tabIndex` keyboard navigation (`ArrowLeft`/`ArrowRight`/`ArrowUp`/`ArrowDown`, `Home`/`End`, `PageUp`/`PageDown`, `Enter`/`Space` to create or edit a slot), global shortcuts (`N` new session, `T` today, `[` / `]` week stepping), and an **Agenda List** toggle for screen readers and off-grid hours.
+- **Accessible Session Editor & Conflict Recovery (`web/src/components/SessionEditorDialog.tsx`)**:
+  - Modal dialog (`role="dialog"`, `aria-modal="true"`, auto-focused title input, `Escape` dismissal) with real-time client-side half-open `[start, end)` overlap preview (`findConflictingSession` allowing touching boundaries) while still treating PostgreSQL `btree_gist` as authoritative.
+  - On `409 Stale version` responses from concurrent edits, surfaces an accessible `role="alert"` banner with a one-click **Reload latest sessions** recovery flow that refreshes the latest server version before saving.
+- **Static SPA Security Hardening (`src/server.ts`)**:
+  - Serves `dist/public/index.html` and `dist/public/assets/*` with strict `Content-Security-Policy: default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`, `Referrer-Policy: no-referrer`, `X-Frame-Options: DENY`, and `X-Content-Type-Options: nosniff`.
+  - Asset paths reject `%`-decoding errors, null bytes, backslashes, unallowed file extensions, and any resolved path outside `dist/public/assets/` (fail-closed `404`).
