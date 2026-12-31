@@ -51,6 +51,7 @@ try {
     process.execPath,
     [
       '--test',
+      '--test-concurrency=1',
       'dist/test/auth.test.js',
       'dist/test/calendar.test.js',
       'dist/test/collaboration.integration.test.js',

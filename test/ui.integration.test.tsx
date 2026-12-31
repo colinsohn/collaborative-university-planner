@@ -9,6 +9,47 @@ import { MemoryPlannerStore } from '../src/memory_store.ts';
 import { createPlannerServer } from '../src/server.ts';
 import { App } from '../web/src/App.tsx';
 import { PlannerApiClient } from '../web/src/api.ts';
+import type { WebSocketFactory, WebSocketLike } from '../web/src/realtime.ts';
+
+function createControlledWsFactory(): {
+  factory: WebSocketFactory;
+  emit: (event: Record<string, unknown>) => void;
+  urls: string[];
+} {
+  const sockets: WebSocketLike[] = [];
+  const urls: string[] = [];
+  const factory: WebSocketFactory = (url: string) => {
+    urls.push(url);
+    const sock: WebSocketLike = {
+      onopen: null,
+      onmessage: null,
+      onclose: null,
+      onerror: null,
+      close() {
+        const idx = sockets.indexOf(sock);
+        if (idx !== -1) sockets.splice(idx, 1);
+      },
+      send() {
+        // No-op in controlled DOM test transport.
+      },
+    };
+    sockets.push(sock);
+    queueMicrotask(() => {
+      sock.onopen?.({});
+    });
+    return sock;
+  };
+  return {
+    factory,
+    urls,
+    emit(event: Record<string, unknown>) {
+      const data = JSON.stringify(event);
+      for (const s of [...sockets]) {
+        s.onmessage?.({ data });
+      }
+    },
+  };
+}
 
 function setInputValue(input: HTMLInputElement, value: string): void {
   const win = input.ownerDocument.defaultView!;
@@ -147,9 +188,18 @@ test('React App end-to-end auth, keyboard grid navigation, conflict preview, sta
     // Fixed week anchor: Monday Jan 12, 2026 09:00 local time.
     const anchorMs = new Date(2026, 0, 12, 9, 0, 0, 0).getTime();
 
+    const controlledWs = createControlledWsFactory();
+
     await act(async () => {
       root = createRoot(container);
-      root.render(<App apiClient={apiClient} initialNowMs={anchorMs} initialToken={null} />);
+      root.render(
+        <App
+          apiClient={apiClient}
+          initialNowMs={anchorMs}
+          initialToken={null}
+          wsFactory={controlledWs.factory}
+        />,
+      );
     });
     await waitFor(act, () => /memory/.test(container.textContent ?? ''), 'storage health badge');
 
@@ -454,6 +504,8 @@ test('React App study-group invitation acceptance, shared calendar switching, an
     actFn = act;
     const { createRoot } = await import('react-dom/client');
 
+    const controlledWs = createControlledWsFactory();
+
     await act(async () => {
       root = createRoot(container);
       root.render(
@@ -461,6 +513,7 @@ test('React App study-group invitation acceptance, shared calendar switching, an
           apiClient={apiClient}
           initialNowMs={anchorMs}
           initialToken={bob.token}
+          wsFactory={controlledWs.factory}
           onExportDownloaded={(ics) => {
             exportedIcs = ics;
           }}
@@ -470,9 +523,13 @@ test('React App study-group invitation acceptance, shared calendar switching, an
 
     await waitFor(
       act,
-      () => /Pending Invitations \(1\)/.test(container.textContent ?? ''),
-      'pending group invitation in CollaborationPanel',
+      () =>
+        /Pending Invitations \(1\)/.test(container.textContent ?? '') &&
+        /Live sync/.test(container.textContent ?? ''),
+      'pending group invitation and live sync badge in CollaborationPanel',
     );
+    assert.equal(controlledWs.urls.length >= 1, true);
+    assert.match(controlledWs.urls[0], /\/ws\?ticket=/);
 
     // Export button must start disabled before explicit consent.
     const exportBtn = [...container.querySelectorAll('button')].find((b) =>
