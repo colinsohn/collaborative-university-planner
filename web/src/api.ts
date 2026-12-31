@@ -16,6 +16,51 @@ export type HealthStatus = {
   storage: 'memory' | 'postgres';
 };
 
+export type GroupRole = 'owner' | 'member';
+
+export type GroupMember = {
+  userId: string;
+  email: string;
+  role: GroupRole;
+  joinedAt: string;
+};
+
+export type StudyGroup = {
+  id: string;
+  name: string;
+  ownerUserId: string;
+  role: GroupRole;
+  createdAt: string;
+  members: GroupMember[];
+};
+
+export type GroupInvitation = {
+  id: string;
+  groupId: string;
+  groupName: string;
+  invitedEmail: string;
+  invitedByEmail: string;
+  status: 'pending' | 'accepted' | 'declined' | 'revoked';
+  createdAt: string;
+  respondedAt: string | null;
+};
+
+export type GroupSession = StudySession & {
+  groupId: string;
+  createdByUserId: string;
+};
+
+export type CalendarExportConsent = {
+  icalExportEnabled: boolean;
+  includeGroupSessions: boolean;
+  updatedAt: string | null;
+};
+
+export type WsTicketResponse = {
+  ticket: string;
+  expiresAt: string;
+};
+
 export class ApiError extends Error {
   readonly status: number;
 
@@ -47,6 +92,10 @@ export class PlannerApiClient {
   constructor(options?: { baseUrl?: string; fetchImpl?: FetchLike }) {
     this.baseUrl = (options?.baseUrl ?? '').replace(/\/+$/, '');
     this.fetchImpl = options?.fetchImpl ?? ((input, init) => globalThis.fetch(input, init));
+  }
+
+  getBaseUrl(): string {
+    return this.baseUrl;
   }
 
   private async request<T>(
@@ -115,6 +164,11 @@ export class PlannerApiClient {
     return this.request<void>('POST', '/auth/logout', { token });
   }
 
+  createWsTicket(token: string): Promise<WsTicketResponse> {
+    return this.request<WsTicketResponse>('POST', '/ws/ticket', { token });
+  }
+
+  // Personal sessions
   listSessions(token: string): Promise<StudySession[]> {
     return this.request<StudySession[]>('GET', '/sessions', { token });
   }
@@ -142,5 +196,126 @@ export class PlannerApiClient {
       token,
       body: { version },
     });
+  }
+
+  // Study groups & invitations
+  listGroups(token: string): Promise<StudyGroup[]> {
+    return this.request<StudyGroup[]>('GET', '/groups', { token });
+  }
+
+  createGroup(token: string, name: string): Promise<StudyGroup> {
+    return this.request<StudyGroup>('POST', '/groups', { token, body: { name } });
+  }
+
+  inviteToGroup(token: string, groupId: string, email: string): Promise<GroupInvitation> {
+    return this.request<GroupInvitation>(
+      'POST',
+      `/groups/${encodeURIComponent(groupId)}/invitations`,
+      { token, body: { email } },
+    );
+  }
+
+  leaveGroup(token: string, groupId: string): Promise<void> {
+    return this.request<void>('POST', `/groups/${encodeURIComponent(groupId)}/leave`, { token });
+  }
+
+  listPendingInvitations(token: string): Promise<GroupInvitation[]> {
+    return this.request<GroupInvitation[]>('GET', '/invitations', { token });
+  }
+
+  acceptInvitation(token: string, invitationId: string): Promise<GroupInvitation> {
+    return this.request<GroupInvitation>(
+      'POST',
+      `/invitations/${encodeURIComponent(invitationId)}/accept`,
+      { token },
+    );
+  }
+
+  declineInvitation(token: string, invitationId: string): Promise<GroupInvitation> {
+    return this.request<GroupInvitation>(
+      'POST',
+      `/invitations/${encodeURIComponent(invitationId)}/decline`,
+      { token },
+    );
+  }
+
+  // Shared group sessions
+  listGroupSessions(token: string, groupId: string): Promise<GroupSession[]> {
+    return this.request<GroupSession[]>(
+      'GET',
+      `/groups/${encodeURIComponent(groupId)}/sessions`,
+      { token },
+    );
+  }
+
+  createGroupSession(
+    token: string,
+    groupId: string,
+    input: { title: string; start: number; end: number },
+  ): Promise<GroupSession> {
+    return this.request<GroupSession>(
+      'POST',
+      `/groups/${encodeURIComponent(groupId)}/sessions`,
+      { token, body: input },
+    );
+  }
+
+  updateGroupSession(
+    token: string,
+    groupId: string,
+    sessionId: string,
+    input: { title: string; start: number; end: number; version: number },
+  ): Promise<GroupSession> {
+    return this.request<GroupSession>(
+      'PUT',
+      `/groups/${encodeURIComponent(groupId)}/sessions/${encodeURIComponent(sessionId)}`,
+      { token, body: input },
+    );
+  }
+
+  deleteGroupSession(
+    token: string,
+    groupId: string,
+    sessionId: string,
+    version: number,
+  ): Promise<void> {
+    return this.request<void>(
+      'DELETE',
+      `/groups/${encodeURIComponent(groupId)}/sessions/${encodeURIComponent(sessionId)}`,
+      { token, body: { version } },
+    );
+  }
+
+  // Consent-gated calendar export
+  getExportConsent(token: string): Promise<CalendarExportConsent> {
+    return this.request<CalendarExportConsent>('GET', '/export/consent', { token });
+  }
+
+  setExportConsent(
+    token: string,
+    input: { icalExportEnabled: boolean; includeGroupSessions: boolean },
+  ): Promise<CalendarExportConsent> {
+    return this.request<CalendarExportConsent>('PUT', '/export/consent', {
+      token,
+      body: input,
+    });
+  }
+
+  async downloadICalendar(token: string): Promise<string> {
+    const res = await this.fetchImpl(`${this.baseUrl}/export/calendar.ics`, {
+      method: 'GET',
+      headers: { Authorization: `Bearer ${token}` },
+    });
+    if (!res.ok) {
+      let msg = `Export failed with status ${res.status}`;
+      try {
+        const parsed = (await res.json()) as { error?: string };
+        if (parsed && typeof parsed.error === 'string') msg = parsed.error;
+      } catch {
+        // Ignore parse failures on non-JSON errors.
+      }
+      throw new ApiError(res.status, msg);
+    }
+    return res.text();
   }
 }

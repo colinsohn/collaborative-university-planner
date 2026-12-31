@@ -5,15 +5,17 @@ import { pathToFileURL } from 'node:url';
 import pg from 'pg';
 import { extractBearerToken } from './auth.ts';
 import { runMigrations } from './db/migrate.ts';
+import { renderICalendar } from './ical.ts';
 import { MemoryPlannerStore } from './memory_store.ts';
 import { PostgresPlannerStore } from './pg_store.ts';
 import { PlannerError } from './planner.ts';
-import type { PlannerStore, User } from './store.ts';
+import type { GroupSession, PlannerStore, User } from './store.ts';
+import { RealtimeHub } from './ws.ts';
 
 const MAX_BODY_BYTES = 16_384;
 
 const WEB_CSP =
-  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
+  "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
 
 const STATIC_MIME_TYPES: Record<string, string> = {
   '.html': 'text/html; charset=utf-8',
@@ -27,6 +29,7 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 
 export interface PlannerServerOptions {
   staticDir?: string;
+  realtimeHub?: RealtimeHub;
 }
 
 function tryServeStatic(
@@ -128,8 +131,9 @@ export function createPlannerServer(
   options?: PlannerServerOptions,
 ): Server {
   const staticRoot = options?.staticDir ? resolve(options.staticDir) : null;
+  const hub = options?.realtimeHub ?? new RealtimeHub();
 
-  return createServer(async (req, res) => {
+  const httpServer = createServer(async (req, res) => {
     function send(status: number, data?: unknown): void {
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
@@ -177,6 +181,13 @@ export function createPlannerServer(
         return send(200, user);
       }
 
+      // Single-use WebSocket upgrade ticket so browser clients never put bearer tokens in URLs.
+      if (req.method === 'POST' && path === '/ws/ticket') {
+        const { user } = await requireAuth(req, store);
+        return send(200, hub.issueTicket(user));
+      }
+
+      // Personal study sessions
       if (req.method === 'GET' && path === '/sessions') {
         const { user } = await requireAuth(req, store);
         return send(200, await store.listSessions(user.id));
@@ -184,21 +195,243 @@ export function createPlannerServer(
 
       if (req.method === 'POST' && path === '/sessions') {
         const { user } = await requireAuth(req, store);
-        return send(201, await store.createSession(user.id, await readJsonObject(req)));
+        const created = await store.createSession(user.id, await readJsonObject(req));
+        hub.publish([user.id], {
+          type: 'personal.session.created',
+          actorUserId: user.id,
+          payload: { session: created },
+        });
+        return send(201, created);
       }
 
-      const match = /^\/sessions\/(\d+)$/.exec(path);
-      if (match && req.method === 'PUT') {
+      const sessionMatch = /^\/sessions\/(\d+)$/.exec(path);
+      if (sessionMatch && req.method === 'PUT') {
         const { user } = await requireAuth(req, store);
         const input = await readJsonObject(req);
-        return send(200, await store.updateSession(user.id, match[1], input.version, input));
+        const updated = await store.updateSession(user.id, sessionMatch[1], input.version, input);
+        hub.publish([user.id], {
+          type: 'personal.session.updated',
+          actorUserId: user.id,
+          payload: { session: updated },
+        });
+        return send(200, updated);
       }
 
-      if (match && req.method === 'DELETE') {
+      if (sessionMatch && req.method === 'DELETE') {
         const { user } = await requireAuth(req, store);
         const input = await readJsonObject(req);
-        await store.deleteSession(user.id, match[1], input.version);
+        await store.deleteSession(user.id, sessionMatch[1], input.version);
+        hub.publish([user.id], {
+          type: 'personal.session.deleted',
+          actorUserId: user.id,
+          payload: { sessionId: sessionMatch[1] },
+        });
         return send(204);
+      }
+
+      // Study groups & membership
+      if (req.method === 'GET' && path === '/groups') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.listGroups(user.id));
+      }
+
+      if (req.method === 'POST' && path === '/groups') {
+        const { user } = await requireAuth(req, store);
+        const input = await readJsonObject(req);
+        const group = await store.createGroup(user.id, input.name);
+        hub.publish([user.id], {
+          type: 'group.created',
+          actorUserId: user.id,
+          groupId: group.id,
+          payload: { group },
+        });
+        return send(201, group);
+      }
+
+      const groupInviteMatch = /^\/groups\/([^/]+)\/invitations$/.exec(path);
+      if (groupInviteMatch && req.method === 'POST') {
+        const { user } = await requireAuth(req, store);
+        const input = await readJsonObject(req);
+        const invitation = await store.inviteToGroup(user.id, groupInviteMatch[1], input.email);
+        const recipients = new Set(await store.getGroupMemberIds(invitation.groupId));
+        const invitee = await store.findUserByEmail(invitation.invitedEmail);
+        if (invitee) {
+          recipients.add(invitee.id);
+        }
+        hub.publish(recipients, {
+          type: 'group.invitation.created',
+          actorUserId: user.id,
+          groupId: invitation.groupId,
+          payload: { invitation },
+        });
+        return send(201, invitation);
+      }
+
+      const revokeInviteMatch = /^\/groups\/([^/]+)\/invitations\/([^/]+)$/.exec(path);
+      if (revokeInviteMatch && req.method === 'DELETE') {
+        const { user } = await requireAuth(req, store);
+        await store.revokeInvitation(user.id, revokeInviteMatch[1], revokeInviteMatch[2]);
+        const recipients = await store.getGroupMemberIds(revokeInviteMatch[1]);
+        hub.publish(recipients, {
+          type: 'group.invitation.updated',
+          actorUserId: user.id,
+          groupId: revokeInviteMatch[1],
+          payload: { invitationId: revokeInviteMatch[2], status: 'revoked' },
+        });
+        return send(204);
+      }
+
+      const leaveGroupMatch = /^\/groups\/([^/]+)\/leave$/.exec(path);
+      if (leaveGroupMatch && req.method === 'POST') {
+        const { user } = await requireAuth(req, store);
+        const priorMembers = await store.getGroupMemberIds(leaveGroupMatch[1]);
+        await store.leaveGroup(user.id, leaveGroupMatch[1]);
+        hub.publish(priorMembers, {
+          type: 'group.member.left',
+          actorUserId: user.id,
+          groupId: leaveGroupMatch[1],
+          payload: { userId: user.id, email: user.email },
+        });
+        return send(204);
+      }
+
+      // Invitations for current user
+      if (req.method === 'GET' && path === '/invitations') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.listPendingInvitations(user.email));
+      }
+
+      const respondInviteMatch = /^\/invitations\/([^/]+)\/(accept|decline)$/.exec(path);
+      if (respondInviteMatch && req.method === 'POST') {
+        const { user } = await requireAuth(req, store);
+        const decision = respondInviteMatch[2] as 'accept' | 'decline';
+        const invitation = await store.respondToInvitation(user, respondInviteMatch[1], decision);
+        const members = await store.getGroupMemberIds(invitation.groupId);
+        const recipients = new Set([...members, user.id]);
+        if (decision === 'accept') {
+          hub.publish(recipients, {
+            type: 'group.member.joined',
+            actorUserId: user.id,
+            groupId: invitation.groupId,
+            payload: { userId: user.id, email: user.email, invitation },
+          });
+        } else {
+          hub.publish(recipients, {
+            type: 'group.invitation.updated',
+            actorUserId: user.id,
+            groupId: invitation.groupId,
+            payload: { invitation },
+          });
+        }
+        return send(200, invitation);
+      }
+
+      // Shared study-group sessions
+      const groupSessionsMatch = /^\/groups\/([^/]+)\/sessions$/.exec(path);
+      if (groupSessionsMatch && req.method === 'GET') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.listGroupSessions(user.id, groupSessionsMatch[1]));
+      }
+
+      if (groupSessionsMatch && req.method === 'POST') {
+        const { user } = await requireAuth(req, store);
+        const created = await store.createGroupSession(
+          user.id,
+          groupSessionsMatch[1],
+          await readJsonObject(req),
+        );
+        const members = await store.getGroupMemberIds(created.groupId);
+        hub.publish(members, {
+          type: 'group.session.created',
+          actorUserId: user.id,
+          groupId: created.groupId,
+          payload: { session: created },
+        });
+        return send(201, created);
+      }
+
+      const groupSessionIdMatch = /^\/groups\/([^/]+)\/sessions\/(\d+)$/.exec(path);
+      if (groupSessionIdMatch && req.method === 'PUT') {
+        const { user } = await requireAuth(req, store);
+        const input = await readJsonObject(req);
+        const updated = await store.updateGroupSession(
+          user.id,
+          groupSessionIdMatch[1],
+          groupSessionIdMatch[2],
+          input.version,
+          input,
+        );
+        const members = await store.getGroupMemberIds(updated.groupId);
+        hub.publish(members, {
+          type: 'group.session.updated',
+          actorUserId: user.id,
+          groupId: updated.groupId,
+          payload: { session: updated },
+        });
+        return send(200, updated);
+      }
+
+      if (groupSessionIdMatch && req.method === 'DELETE') {
+        const { user } = await requireAuth(req, store);
+        const input = await readJsonObject(req);
+        await store.deleteGroupSession(
+          user.id,
+          groupSessionIdMatch[1],
+          groupSessionIdMatch[2],
+          input.version,
+        );
+        const members = await store.getGroupMemberIds(groupSessionIdMatch[1]);
+        hub.publish(members, {
+          type: 'group.session.deleted',
+          actorUserId: user.id,
+          groupId: groupSessionIdMatch[1],
+          payload: { sessionId: groupSessionIdMatch[2] },
+        });
+        return send(204);
+      }
+
+      // Consent-gated calendar export (RFC 5545 iCalendar)
+      if (req.method === 'GET' && path === '/export/consent') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.getExportConsent(user.id));
+      }
+
+      if (req.method === 'PUT' && path === '/export/consent') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.setExportConsent(user.id, await readJsonObject(req)));
+      }
+
+      if (req.method === 'GET' && path === '/export/calendar.ics') {
+        const { user } = await requireAuth(req, store);
+        const consent = await store.getExportConsent(user.id);
+        if (!consent.icalExportEnabled) {
+          return send(403, { error: 'Calendar export requires explicit user consent' });
+        }
+        const personalSessions = await store.listSessions(user.id);
+        const groupSessions: Array<{ groupName: string; session: GroupSession }> = [];
+        if (consent.includeGroupSessions) {
+          const groups = await store.listGroups(user.id);
+          for (const group of groups) {
+            const sessions = await store.listGroupSessions(user.id, group.id);
+            for (const session of sessions) {
+              groupSessions.push({ groupName: group.name, session });
+            }
+          }
+        }
+        const ics = renderICalendar({
+          userEmail: user.email,
+          personalSessions,
+          groupSessions,
+        });
+        res.writeHead(200, {
+          'Content-Type': 'text/calendar; charset=utf-8',
+          'Content-Disposition': 'attachment; filename="study-planner.ics"',
+          'Cache-Control': 'no-store',
+          'X-Content-Type-Options': 'nosniff',
+          'X-Frame-Options': 'DENY',
+        });
+        res.end(ics);
+        return;
       }
 
       return send(404, { error: 'Not found' });
@@ -209,6 +442,9 @@ export function createPlannerServer(
       return send(500, { error: 'Internal server error' });
     }
   });
+
+  hub.attachToServer(httpServer, (token) => store.authenticate(token));
+  return httpServer;
 }
 
 export const defaultStore = new MemoryPlannerStore();

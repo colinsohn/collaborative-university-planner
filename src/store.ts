@@ -11,6 +11,48 @@ export type AuthResult = {
   expiresAt: string;
 };
 
+export type GroupRole = 'owner' | 'member';
+
+export type GroupMember = {
+  userId: string;
+  email: string;
+  role: GroupRole;
+  joinedAt: string;
+};
+
+export type StudyGroup = {
+  id: string;
+  name: string;
+  ownerUserId: string;
+  role: GroupRole;
+  createdAt: string;
+  members: GroupMember[];
+};
+
+export type InvitationStatus = 'pending' | 'accepted' | 'declined' | 'revoked';
+
+export type GroupInvitation = {
+  id: string;
+  groupId: string;
+  groupName: string;
+  invitedEmail: string;
+  invitedByEmail: string;
+  status: InvitationStatus;
+  createdAt: string;
+  respondedAt: string | null;
+};
+
+export type GroupSession = StudySession & {
+  groupId: string;
+  createdByUserId: string;
+};
+
+export type CalendarExportConsent = {
+  icalExportEnabled: boolean;
+  includeGroupSessions: boolean;
+  updatedAt: string | null;
+};
+
 export const DEFAULT_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
 
 export function validateSessionInput(input: unknown): SessionInput {
@@ -34,11 +76,38 @@ export function validateSessionInput(input: unknown): SessionInput {
   return { title: title.trim(), start, end };
 }
 
+export function validateGroupName(name: unknown): string {
+  if (typeof name !== 'string' || !name.trim() || name.trim().length > 120) {
+    throw new PlannerError(400, 'Group name must be 1 to 120 characters');
+  }
+  return name.trim();
+}
+
 export function validateExpectedVersion(version: unknown): number {
   if (typeof version !== 'number' || !Number.isSafeInteger(version) || version < 1) {
     throw new PlannerError(400, 'Valid positive integer version required');
   }
   return version;
+}
+
+export function validateExportConsentInput(input: unknown): {
+  icalExportEnabled: boolean;
+  includeGroupSessions: boolean;
+} {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new PlannerError(400, 'Expected export consent object');
+  }
+  const { icalExportEnabled, includeGroupSessions } = input as Record<string, unknown>;
+  if (typeof icalExportEnabled !== 'boolean') {
+    throw new PlannerError(400, 'icalExportEnabled boolean is required');
+  }
+  if (includeGroupSessions !== undefined && typeof includeGroupSessions !== 'boolean') {
+    throw new PlannerError(400, 'includeGroupSessions must be a boolean');
+  }
+  return {
+    icalExportEnabled,
+    includeGroupSessions: icalExportEnabled ? Boolean(includeGroupSessions) : false,
+  };
 }
 
 export interface PlannerStore {
@@ -48,6 +117,9 @@ export interface PlannerStore {
   login(email: unknown, password: unknown): Promise<AuthResult>;
   authenticate(rawToken: string): Promise<User | null>;
   revokeToken(rawToken: string): Promise<void>;
+  findUserByEmail(email: string): Promise<User | null>;
+
+  // Personal study sessions
   listSessions(userId: string): Promise<StudySession[]>;
   createSession(userId: string, input: unknown): Promise<StudySession>;
   updateSession(
@@ -57,5 +129,41 @@ export interface PlannerStore {
     input: unknown,
   ): Promise<StudySession>;
   deleteSession(userId: string, id: string, expectedVersion: unknown): Promise<void>;
+
+  // Study groups, membership & invitations
+  createGroup(userId: string, name: unknown): Promise<StudyGroup>;
+  listGroups(userId: string): Promise<StudyGroup[]>;
+  getGroupMemberIds(groupId: string): Promise<string[]>;
+  inviteToGroup(ownerUserId: string, groupId: string, invitedEmail: unknown): Promise<GroupInvitation>;
+  listPendingInvitations(userEmail: string): Promise<GroupInvitation[]>;
+  respondToInvitation(
+    user: User,
+    invitationId: string,
+    decision: 'accept' | 'decline',
+  ): Promise<GroupInvitation>;
+  revokeInvitation(ownerUserId: string, groupId: string, invitationId: string): Promise<void>;
+  leaveGroup(userId: string, groupId: string): Promise<void>;
+
+  // Shared study-group sessions (half-open non-overlapping per group + optimistic versioned)
+  listGroupSessions(userId: string, groupId: string): Promise<GroupSession[]>;
+  createGroupSession(userId: string, groupId: string, input: unknown): Promise<GroupSession>;
+  updateGroupSession(
+    userId: string,
+    groupId: string,
+    sessionId: string,
+    expectedVersion: unknown,
+    input: unknown,
+  ): Promise<GroupSession>;
+  deleteGroupSession(
+    userId: string,
+    groupId: string,
+    sessionId: string,
+    expectedVersion: unknown,
+  ): Promise<void>;
+
+  // Consent-gated calendar export
+  getExportConsent(userId: string): Promise<CalendarExportConsent>;
+  setExportConsent(userId: string, input: unknown): Promise<CalendarExportConsent>;
+
   close(): Promise<void>;
 }

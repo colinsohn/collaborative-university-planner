@@ -385,3 +385,157 @@ test('React App end-to-end auth, keyboard grid navigation, conflict preview, sta
     await once(server, 'close');
   }
 });
+
+test('React App study-group invitation acceptance, shared calendar switching, and consent-gated .ics export', async () => {
+  const store = new MemoryPlannerStore();
+  const server = createPlannerServer(store);
+  server.listen(0, '127.0.0.1');
+  await once(server, 'listening');
+  const address = server.address();
+  assert.ok(address && typeof address !== 'string');
+  const base = `http://127.0.0.1:${address.port}`;
+
+  // Seed owner Alice + study group + pending invite for Bob + one shared session via API.
+  const apiClient = new PlannerApiClient({ baseUrl: base, fetchImpl: globalThis.fetch });
+  const alice = await apiClient.register('alice.ui@ucla.edu', 'AlicePassword123!');
+  const bob = await apiClient.register('bob.ui@ucla.edu', 'BobPassword123!');
+  const group = await apiClient.createGroup(alice.token, 'CS 161 AI Study');
+  await apiClient.inviteToGroup(alice.token, group.id, 'bob.ui@ucla.edu');
+  const anchorMs = new Date(2026, 0, 12, 9, 0, 0, 0).getTime();
+  await apiClient.createGroupSession(alice.token, group.id, {
+    title: 'Alpha-Beta Pruning Review',
+    start: anchorMs + 3_600_000,
+    end: anchorMs + 7_200_000,
+  });
+
+  const domWindow = new HappyWindow({ url: base });
+  const win = domWindow as unknown as Window & typeof globalThis;
+  const prevGlobals = {
+    window: globalThis.window,
+    document: globalThis.document,
+    HTMLElement: globalThis.HTMLElement,
+    HTMLInputElement: globalThis.HTMLInputElement,
+    HTMLFormElement: globalThis.HTMLFormElement,
+    Node: globalThis.Node,
+    Event: globalThis.Event,
+    KeyboardEvent: globalThis.KeyboardEvent,
+    MouseEvent: globalThis.MouseEvent,
+    sessionStorage: globalThis.sessionStorage,
+    IS_REACT_ACT_ENVIRONMENT: (globalThis as Record<string, unknown>).IS_REACT_ACT_ENVIRONMENT,
+  };
+  const prevNavigatorDesc = Object.getOwnPropertyDescriptor(globalThis, 'navigator');
+  Object.defineProperty(globalThis, 'navigator', {
+    value: win.navigator,
+    configurable: true,
+    writable: true,
+  });
+  Object.assign(globalThis, {
+    window: win,
+    document: win.document,
+    HTMLElement: win.HTMLElement,
+    HTMLInputElement: win.HTMLInputElement,
+    HTMLFormElement: win.HTMLFormElement,
+    Node: win.Node,
+    Event: win.Event,
+    KeyboardEvent: win.KeyboardEvent,
+    MouseEvent: win.MouseEvent,
+    sessionStorage: win.sessionStorage,
+    IS_REACT_ACT_ENVIRONMENT: true,
+  });
+
+  const container = win.document.createElement('div');
+  win.document.body.appendChild(container);
+  let root: Root | null = null;
+  let actFn: ((cb: () => Promise<void>) => Promise<void>) | null = null;
+  let exportedIcs = '';
+
+  try {
+    const { act } = await import('react');
+    actFn = act;
+    const { createRoot } = await import('react-dom/client');
+
+    await act(async () => {
+      root = createRoot(container);
+      root.render(
+        <App
+          apiClient={apiClient}
+          initialNowMs={anchorMs}
+          initialToken={bob.token}
+          onExportDownloaded={(ics) => {
+            exportedIcs = ics;
+          }}
+        />,
+      );
+    });
+
+    await waitFor(
+      act,
+      () => /Pending Invitations \(1\)/.test(container.textContent ?? ''),
+      'pending group invitation in CollaborationPanel',
+    );
+
+    // Export button must start disabled before explicit consent.
+    const exportBtn = [...container.querySelectorAll('button')].find((b) =>
+      b.textContent?.includes('Export .ics Calendar'),
+    ) as HTMLButtonElement;
+    assert.ok(exportBtn);
+    assert.equal(exportBtn.disabled, true);
+
+    // Accept Alice's invitation -> switches automatically to CS 161 AI Study shared calendar!
+    const acceptBtn = [...container.querySelectorAll('button')].find(
+      (b) => b.textContent?.trim() === 'Accept',
+    ) as HTMLButtonElement;
+    await act(async () => {
+      acceptBtn.click();
+    });
+    await waitFor(
+      act,
+      () => /Alpha-Beta Pruning Review/.test(container.textContent ?? ''),
+      'shared group session rendered in calendar grid',
+    );
+    assert.match(container.textContent ?? '', /Shared Group Calendar: CS 161 AI Study/);
+
+    // Opt in to .ics export + include group sessions, then export.
+    const consentBox = container.querySelector('#consent-ical-export') as HTMLInputElement;
+    await act(async () => {
+      consentBox.click();
+    });
+    await waitFor(
+      act,
+      () => !(container.querySelector('#consent-include-groups') as HTMLInputElement).disabled,
+      'group export checkbox enabled',
+    );
+
+    const includeGroupsBox = container.querySelector('#consent-include-groups') as HTMLInputElement;
+    await act(async () => {
+      includeGroupsBox.click();
+    });
+    await waitFor(
+      act,
+      () => (container.querySelector('#consent-include-groups') as HTMLInputElement).checked,
+      'group export checkbox checked',
+    );
+
+    await act(async () => {
+      exportBtn.click();
+    });
+    await waitFor(act, () => exportedIcs.length > 0, 'downloaded .ics payload');
+    assert.match(exportedIcs, /BEGIN:VCALENDAR/);
+    assert.match(exportedIcs, /SUMMARY:\[CS 161 AI Study\] Alpha-Beta Pruning Review/);
+  } finally {
+    if (root && actFn) {
+      await actFn(async () => {
+        root!.unmount();
+      });
+    }
+    domWindow.close();
+    Object.assign(globalThis, prevGlobals);
+    if (prevNavigatorDesc) {
+      Object.defineProperty(globalThis, 'navigator', prevNavigatorDesc);
+    } else {
+      delete (globalThis as Record<string, unknown>).navigator;
+    }
+    server.close();
+    await once(server, 'close');
+  }
+});

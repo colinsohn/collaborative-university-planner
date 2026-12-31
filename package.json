@@ -17,7 +17,8 @@
     "migrate": "npm run build:api && node dist/src/db/migrate.js",
     "start": "npm run build && node dist/src/server.js",
     "benchmark": "npm run build:api && node dist/scripts/benchmark.js",
-    "audit:ui": "npm run build && node dist/scripts/ui_audit.js"
+    "audit:ui": "npm run build && node dist/scripts/ui_audit.js",
+    "audit:collab": "npm run build:api && node dist/scripts/collab_audit.js"
   },
   "dependencies": {
     "pg": "^8.20.0",

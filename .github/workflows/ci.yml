@@ -50,9 +50,10 @@ jobs:
           npm run migrate
           npm test
 
-      - name: Run UI bundle, static CSP security, and PostgreSQL HTTP smoke audits
+      - name: Run UI bundle, static CSP security, collaboration/WebSocket & PostgreSQL HTTP smoke audits
         env:
           DATABASE_URL: postgres://planner:planner_ci_password@127.0.0.1:5432/planner_test
         run: |
           node dist/scripts/ui_audit.js
+          node dist/scripts/collab_audit.js --events 25 --subscribers 4 --race 8
           npm run benchmark -- --sessions 50 --race 8

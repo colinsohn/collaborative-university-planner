@@ -17,6 +17,13 @@ export default defineConfig({
       '/health': 'http://127.0.0.1:3000',
       '/auth': 'http://127.0.0.1:3000',
       '/sessions': 'http://127.0.0.1:3000',
+      '/groups': 'http://127.0.0.1:3000',
+      '/invitations': 'http://127.0.0.1:3000',
+      '/export': 'http://127.0.0.1:3000',
+      '/ws': {
+        target: 'http://127.0.0.1:3000',
+        ws: true,
+      },
     },
   },
 });

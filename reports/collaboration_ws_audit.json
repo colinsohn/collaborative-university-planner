@@ -1,0 +1,30 @@
+{
+  "audit": "collaborative-university-planner-groups-websockets-ical",
+  "storage": "postgres",
+  "node_version": "v20.20.2",
+  "websocket_fanout": {
+    "subscribers": 4,
+    "group_sessions_published": 50,
+    "total_frames_delivered": 200,
+    "throughput_publishes_per_sec": 161.14,
+    "latency_ms": {
+      "p50": 5.965,
+      "p95": 8.493,
+      "p99": 9.693
+    }
+  },
+  "concurrent_group_overlap_race": {
+    "concurrency": 16,
+    "created_201": 1,
+    "conflicts_409": 15,
+    "duration_ms": 152.344
+  },
+  "consent_gated_ical_export": {
+    "blocked_without_consent_status": 403,
+    "consented_export_status": 200,
+    "exported_vevents": 51,
+    "export_bytes": 16282,
+    "export_latency_ms": 20.041,
+    "crlf_compliant": true
+  }
+}

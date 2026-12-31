@@ -6,24 +6,24 @@
     "index_html_bytes": 494,
     "assets": [
       {
-        "file": "index-CtE7xynk.css",
-        "raw_bytes": 6130,
-        "gzip_bytes": 1812
+        "file": "index-AHe-WLmK.css",
+        "raw_bytes": 7826,
+        "gzip_bytes": 2091
       },
       {
-        "file": "index-Sh4_ShI2.js",
-        "raw_bytes": 207617,
-        "gzip_bytes": 65400
+        "file": "index-DbCnpmXo.js",
+        "raw_bytes": 220966,
+        "gzip_bytes": 68693
       }
     ],
-    "total_raw_bytes": 213747,
-    "total_gzip_bytes": 67212
+    "total_raw_bytes": 228792,
+    "total_gzip_bytes": 70784
   },
   "http_security": {
     "index_status": 200,
     "asset_status": 200,
     "traversal_status": 404,
-    "content_security_policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self'; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
+    "content_security_policy": "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'",
     "x_frame_options": "DENY",
     "x_content_type_options": "nosniff",
     "referrer_policy": "no-referrer",
@@ -31,9 +31,9 @@
     "asset_cache_control": "public, max-age=31536000, immutable"
   },
   "measured_latency_ms": {
-    "index_html_get": 49.002,
-    "js_bundle_get": 19.243,
-    "full_auth_crud_logout_flow": 312.514
+    "index_html_get": 49.063,
+    "js_bundle_get": 12.046,
+    "full_auth_crud_logout_flow": 219.275
   },
   "verified_flow": {
     "health_storage": "postgres",

@@ -1,5 +1,13 @@
-import { useCallback, useEffect, useMemo, useState } from 'react';
-import { ApiError, PlannerApiClient, type HealthStatus, type User } from './api.ts';
+import { useCallback, useEffect, useMemo, useRef, useState } from 'react';
+import {
+  ApiError,
+  PlannerApiClient,
+  type CalendarExportConsent,
+  type GroupInvitation,
+  type HealthStatus,
+  type StudyGroup,
+  type User,
+} from './api.ts';
 import {
   addDaysLocal,
   getSlotRangeMs,
@@ -7,10 +15,25 @@ import {
   type StudySession,
 } from './calendar.ts';
 import { AuthPanel, type AuthMode } from './components/AuthPanel.tsx';
+import {
+  CollaborationPanel,
+  type ActiveCalendar,
+} from './components/CollaborationPanel.tsx';
 import { SessionEditorDialog, type EditorDraft } from './components/SessionEditorDialog.tsx';
 import { WeekCalendarGrid, type CalendarViewMode } from './components/WeekCalendarGrid.tsx';
+import {
+  PlannerRealtimeClient,
+  type RealtimeClientEvent,
+  type RealtimeConnectionState,
+  type WebSocketFactory,
+} from './realtime.ts';
 
 const TOKEN_STORAGE_KEY = 'cup_bearer_token';
+const DEFAULT_CONSENT: CalendarExportConsent = {
+  icalExportEnabled: false,
+  includeGroupSessions: false,
+  updatedAt: null,
+};
 
 function readStoredToken(): string | null {
   try {
@@ -34,9 +57,17 @@ export interface AppProps {
   apiClient?: PlannerApiClient;
   initialNowMs?: number;
   initialToken?: string | null;
+  wsFactory?: WebSocketFactory;
+  onExportDownloaded?: (icsText: string) => void;
 }
 
-export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
+export function App({
+  apiClient,
+  initialNowMs,
+  initialToken,
+  wsFactory,
+  onExportDownloaded,
+}: AppProps) {
   const client = useMemo(() => apiClient ?? new PlannerApiClient(), [apiClient]);
   const [token, setToken] = useState<string | null>(() =>
     initialToken !== undefined ? initialToken : readStoredToken(),
@@ -44,6 +75,11 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
   const [user, setUser] = useState<User | null>(null);
   const [health, setHealth] = useState<HealthStatus | null>(null);
   const [sessions, setSessions] = useState<StudySession[]>([]);
+  const [groups, setGroups] = useState<StudyGroup[]>([]);
+  const [invitations, setInvitations] = useState<GroupInvitation[]>([]);
+  const [activeCalendar, setActiveCalendar] = useState<ActiveCalendar>({ kind: 'personal' });
+  const [exportConsent, setExportConsent] = useState<CalendarExportConsent>(DEFAULT_CONSENT);
+  const [wsState, setWsState] = useState<RealtimeConnectionState>('offline');
   const [weekStartMs, setWeekStartMs] = useState<number>(() =>
     getWeekStartMs(initialNowMs ?? Date.now()),
   );
@@ -51,6 +87,9 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
   const [draft, setDraft] = useState<EditorDraft | null>(null);
   const [announcement, setAnnouncement] = useState<string>('');
   const [bootstrapping, setBootstrapping] = useState<boolean>(token !== null);
+
+  const activeCalendarRef = useRef<ActiveCalendar>(activeCalendar);
+  activeCalendarRef.current = activeCalendar;
 
   useEffect(() => {
     let active = true;
@@ -67,11 +106,32 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     };
   }, [client]);
 
-  const refreshSessions = useCallback(
-    async (activeToken: string): Promise<StudySession[]> => {
-      const list = await client.listSessions(activeToken);
+  const refreshActiveSessions = useCallback(
+    async (activeToken: string, target: ActiveCalendar): Promise<StudySession[]> => {
+      const list =
+        target.kind === 'personal'
+          ? await client.listSessions(activeToken)
+          : await client.listGroupSessions(activeToken, target.groupId);
       setSessions(list);
       return list;
+    },
+    [client],
+  );
+
+  const refreshWorkspace = useCallback(
+    async (activeToken: string, target: ActiveCalendar): Promise<void> => {
+      const [groupList, inviteList, consent, sessionList] = await Promise.all([
+        client.listGroups(activeToken),
+        client.listPendingInvitations(activeToken),
+        client.getExportConsent(activeToken),
+        target.kind === 'personal'
+          ? client.listSessions(activeToken)
+          : client.listGroupSessions(activeToken, target.groupId),
+      ]);
+      setGroups(groupList);
+      setInvitations(inviteList);
+      setExportConsent(consent);
+      setSessions(sessionList);
     },
     [client],
   );
@@ -80,16 +140,30 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     if (!token) {
       setUser(null);
       setSessions([]);
+      setGroups([]);
+      setInvitations([]);
+      setExportConsent(DEFAULT_CONSENT);
+      setActiveCalendar({ kind: 'personal' });
+      setWsState('offline');
       setBootstrapping(false);
       return;
     }
     let active = true;
     setBootstrapping(true);
-    Promise.all([client.me(token), client.listSessions(token)])
-      .then(([me, list]) => {
+    Promise.all([
+      client.me(token),
+      client.listSessions(token),
+      client.listGroups(token),
+      client.listPendingInvitations(token),
+      client.getExportConsent(token),
+    ])
+      .then(([me, list, groupList, inviteList, consent]) => {
         if (!active) return;
         setUser(me);
         setSessions(list);
+        setGroups(groupList);
+        setInvitations(inviteList);
+        setExportConsent(consent);
       })
       .catch((err) => {
         if (!active) return;
@@ -108,6 +182,49 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
       active = false;
     };
   }, [client, token]);
+
+  // Real-time WebSocket subscription with exponential backoff reconnect & authoritative REST resync.
+  useEffect(() => {
+    if (!token || !user) return;
+    const rt = new PlannerRealtimeClient({
+      apiClient: client,
+      token,
+      wsFactory,
+      onStateChange: setWsState,
+      onResync: () => {
+        void refreshWorkspace(token, activeCalendarRef.current).catch(() => undefined);
+      },
+      onEvent: (ev: RealtimeClientEvent) => {
+        const current = activeCalendarRef.current;
+        if (ev.type.startsWith('personal.session.') && current.kind === 'personal') {
+          void refreshActiveSessions(token, current).catch(() => undefined);
+        } else if (
+          ev.type.startsWith('group.session.') &&
+          current.kind === 'group' &&
+          ev.groupId === current.groupId
+        ) {
+          void refreshActiveSessions(token, current).catch(() => undefined);
+          if (ev.actorUserId !== user.id) {
+            setAnnouncement('A teammate updated the shared study group calendar.');
+          }
+        } else if (
+          ev.type === 'group.invitation.created' ||
+          ev.type === 'group.invitation.updated' ||
+          ev.type === 'group.member.joined' ||
+          ev.type === 'group.member.left'
+        ) {
+          void refreshWorkspace(token, current).catch(() => undefined);
+          if (ev.type === 'group.invitation.created' && ev.actorUserId !== user.id) {
+            setAnnouncement('You received a new study group invitation.');
+          }
+        }
+      },
+    });
+    rt.start();
+    return () => {
+      rt.stop();
+    };
+  }, [client, token, user, wsFactory, refreshActiveSessions, refreshWorkspace]);
 
   useEffect(() => {
     if (!user || draft) return;
@@ -156,8 +273,8 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     writeStoredToken(res.token);
     setToken(res.token);
     setUser(res.user);
-    const list = await client.listSessions(res.token);
-    setSessions(list);
+    setActiveCalendar({ kind: 'personal' });
+    await refreshWorkspace(res.token, { kind: 'personal' });
     setAnnouncement(
       mode === 'register'
         ? `Account created for ${res.user.email}.`
@@ -171,6 +288,10 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     setToken(null);
     setUser(null);
     setSessions([]);
+    setGroups([]);
+    setInvitations([]);
+    setExportConsent(DEFAULT_CONSENT);
+    setActiveCalendar({ kind: 'personal' });
     setDraft(null);
     if (activeToken) {
       try {
@@ -182,14 +303,100 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     setAnnouncement('Signed out and revoked authentication token.');
   }
 
+  async function handleSelectCalendar(next: ActiveCalendar): Promise<void> {
+    if (!token) return;
+    setActiveCalendar(next);
+    setDraft(null);
+    await refreshActiveSessions(token, next);
+    if (next.kind === 'personal') {
+      setAnnouncement('Switched to Personal Calendar.');
+    } else {
+      const grp = groups.find((g) => g.id === next.groupId);
+      setAnnouncement(`Switched to study group "${grp?.name ?? 'Group'}".`);
+    }
+  }
+
+  async function handleCreateGroup(name: string): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const created = await client.createGroup(token, name);
+    const next: ActiveCalendar = { kind: 'group', groupId: created.id };
+    setActiveCalendar(next);
+    await refreshWorkspace(token, next);
+    setAnnouncement(`Created study group "${created.name}".`);
+  }
+
+  async function handleInviteMember(groupId: string, email: string): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    await client.inviteToGroup(token, groupId, email);
+    setAnnouncement(`Sent study group invitation to ${email}.`);
+  }
+
+  async function handleRespondInvitation(
+    invitationId: string,
+    decision: 'accept' | 'decline',
+  ): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const updated =
+      decision === 'accept'
+        ? await client.acceptInvitation(token, invitationId)
+        : await client.declineInvitation(token, invitationId);
+    const target: ActiveCalendar =
+      decision === 'accept'
+        ? { kind: 'group', groupId: updated.groupId }
+        : activeCalendar;
+    setActiveCalendar(target);
+    await refreshWorkspace(token, target);
+    setAnnouncement(
+      decision === 'accept'
+        ? `Joined study group "${updated.groupName}".`
+        : `Declined invitation to "${updated.groupName}".`,
+    );
+  }
+
+  async function handleUpdateExportConsent(input: {
+    icalExportEnabled: boolean;
+    includeGroupSessions: boolean;
+  }): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const updated = await client.setExportConsent(token, input);
+    setExportConsent(updated);
+    setAnnouncement(
+      updated.icalExportEnabled
+        ? 'Calendar .ics export consent enabled.'
+        : 'Calendar .ics export consent revoked.',
+    );
+  }
+
+  async function handleExportIcs(): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const icsText = await client.downloadICalendar(token);
+    if (onExportDownloaded) {
+      onExportDownloaded(icsText);
+    } else if (typeof Blob !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([icsText], { type: 'text/calendar;charset=utf-8' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'study-planner.ics';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    setAnnouncement('Exported RFC 5545 .ics calendar file.');
+  }
+
   async function handleCreateSession(input: {
     title: string;
     start: number;
     end: number;
   }): Promise<void> {
     if (!token) throw new ApiError(401, 'Authentication required');
-    const created = await client.createSession(token, input);
-    await refreshSessions(token);
+    const created =
+      activeCalendar.kind === 'personal'
+        ? await client.createSession(token, input)
+        : await client.createGroupSession(token, activeCalendar.groupId, input);
+    await refreshActiveSessions(token, activeCalendar);
     setAnnouncement(`Created study session "${created.title}".`);
   }
 
@@ -198,17 +405,29 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
     input: { title: string; start: number; end: number; version: number },
   ): Promise<void> {
     if (!token) throw new ApiError(401, 'Authentication required');
-    const updated = await client.updateSession(token, id, input);
-    await refreshSessions(token);
+    const updated =
+      activeCalendar.kind === 'personal'
+        ? await client.updateSession(token, id, input)
+        : await client.updateGroupSession(token, activeCalendar.groupId, id, input);
+    await refreshActiveSessions(token, activeCalendar);
     setAnnouncement(`Updated "${updated.title}" to version ${updated.version}.`);
   }
 
   async function handleDeleteSession(id: string, version: number): Promise<void> {
     if (!token) throw new ApiError(401, 'Authentication required');
-    await client.deleteSession(token, id, version);
-    await refreshSessions(token);
+    if (activeCalendar.kind === 'personal') {
+      await client.deleteSession(token, id, version);
+    } else {
+      await client.deleteGroupSession(token, activeCalendar.groupId, id, version);
+    }
+    await refreshActiveSessions(token, activeCalendar);
     setAnnouncement('Deleted study session.');
   }
+
+  const activeGroupName =
+    activeCalendar.kind === 'group'
+      ? groups.find((g) => g.id === activeCalendar.groupId)?.name ?? 'Study Group'
+      : null;
 
   return (
     <div className="app-shell">
@@ -218,6 +437,18 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
           {health && (
             <span className="badge badge-ok" aria-label="Storage backend status">
               {health.storage}
+            </span>
+          )}
+          {user && (
+            <span
+              className={`badge ${wsState === 'connected' ? 'badge-ok' : ''}`}
+              aria-label="Realtime sync status"
+            >
+              {wsState === 'connected'
+                ? 'Live sync'
+                : wsState === 'reconnecting'
+                  ? 'Reconnecting…'
+                  : 'Sync offline'}
             </span>
           )}
         </div>
@@ -241,17 +472,38 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
         ) : !user ? (
           <AuthPanel onSubmit={handleAuthSubmit} />
         ) : (
-          <WeekCalendarGrid
-            weekStartMs={weekStartMs}
-            sessions={sessions}
-            viewMode={viewMode}
-            onViewModeChange={setViewMode}
-            onPrevWeek={() => setWeekStartMs((prev) => addDaysLocal(prev, -7))}
-            onToday={() => setWeekStartMs(getWeekStartMs(initialNowMs ?? Date.now()))}
-            onNextWeek={() => setWeekStartMs((prev) => addDaysLocal(prev, 7))}
-            onCreateAtSlot={(start, end) => setDraft({ mode: 'create', start, end })}
-            onEditSession={(session) => setDraft({ mode: 'edit', session })}
-          />
+          <div className="workspace-layout">
+            <CollaborationPanel
+              groups={groups}
+              invitations={invitations}
+              activeCalendar={activeCalendar}
+              exportConsent={exportConsent}
+              onSelectCalendar={(next) => void handleSelectCalendar(next)}
+              onCreateGroup={handleCreateGroup}
+              onInviteMember={handleInviteMember}
+              onRespondInvitation={handleRespondInvitation}
+              onUpdateExportConsent={handleUpdateExportConsent}
+              onExportIcs={handleExportIcs}
+            />
+            <div className="calendar-main">
+              {activeGroupName && (
+                <div className="active-scope-bar">
+                  <strong>Shared Group Calendar:</strong> {activeGroupName}
+                </div>
+              )}
+              <WeekCalendarGrid
+                weekStartMs={weekStartMs}
+                sessions={sessions}
+                viewMode={viewMode}
+                onViewModeChange={setViewMode}
+                onPrevWeek={() => setWeekStartMs((prev) => addDaysLocal(prev, -7))}
+                onToday={() => setWeekStartMs(getWeekStartMs(initialNowMs ?? Date.now()))}
+                onNextWeek={() => setWeekStartMs((prev) => addDaysLocal(prev, 7))}
+                onCreateAtSlot={(start, end) => setDraft({ mode: 'create', start, end })}
+                onEditSession={(session) => setDraft({ mode: 'edit', session })}
+              />
+            </div>
+          </div>
         )}
       </main>
 
@@ -263,7 +515,7 @@ export function App({ apiClient, initialNowMs, initialToken }: AppProps) {
           onCreate={handleCreateSession}
           onUpdate={handleUpdateSession}
           onDelete={handleDeleteSession}
-          onReloadSessions={() => refreshSessions(token)}
+          onReloadSessions={() => refreshActiveSessions(token, activeCalendar)}
         />
       )}
     </div>
