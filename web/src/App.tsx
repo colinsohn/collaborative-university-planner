@@ -5,8 +5,10 @@ import {
   type CalendarExportConsent,
   type GroupInvitation,
   type HealthStatus,
+  type PrivacyPreferences,
   type StudyGroup,
   type User,
+  type UserDataExport,
 } from './api.ts';
 import {
   addDaysLocal,
@@ -34,6 +36,10 @@ const DEFAULT_CONSENT: CalendarExportConsent = {
   includeGroupSessions: false,
   updatedAt: null,
 };
+const DEFAULT_PRIVACY: PrivacyPreferences = {
+  sessionRetentionDays: 365,
+  updatedAt: null,
+};
 
 function readStoredToken(): string | null {
   try {
@@ -59,6 +65,7 @@ export interface AppProps {
   initialToken?: string | null;
   wsFactory?: WebSocketFactory;
   onExportDownloaded?: (icsText: string) => void;
+  onDataExportDownloaded?: (bundle: UserDataExport) => void;
 }
 
 export function App({
@@ -67,6 +74,7 @@ export function App({
   initialToken,
   wsFactory,
   onExportDownloaded,
+  onDataExportDownloaded,
 }: AppProps) {
   const client = useMemo(() => apiClient ?? new PlannerApiClient(), [apiClient]);
   const [token, setToken] = useState<string | null>(() =>
@@ -79,6 +87,8 @@ export function App({
   const [invitations, setInvitations] = useState<GroupInvitation[]>([]);
   const [activeCalendar, setActiveCalendar] = useState<ActiveCalendar>({ kind: 'personal' });
   const [exportConsent, setExportConsent] = useState<CalendarExportConsent>(DEFAULT_CONSENT);
+  const [privacyPreferences, setPrivacyPreferences] =
+    useState<PrivacyPreferences>(DEFAULT_PRIVACY);
   const [wsState, setWsState] = useState<RealtimeConnectionState>('offline');
   const [weekStartMs, setWeekStartMs] = useState<number>(() =>
     getWeekStartMs(initialNowMs ?? Date.now()),
@@ -120,10 +130,11 @@ export function App({
 
   const refreshWorkspace = useCallback(
     async (activeToken: string, target: ActiveCalendar): Promise<void> => {
-      const [groupList, inviteList, consent, sessionList] = await Promise.all([
+      const [groupList, inviteList, consent, privacy, sessionList] = await Promise.all([
         client.listGroups(activeToken),
         client.listPendingInvitations(activeToken),
         client.getExportConsent(activeToken),
+        client.getPrivacyPreferences(activeToken),
         target.kind === 'personal'
           ? client.listSessions(activeToken)
           : client.listGroupSessions(activeToken, target.groupId),
@@ -131,6 +142,7 @@ export function App({
       setGroups(groupList);
       setInvitations(inviteList);
       setExportConsent(consent);
+      setPrivacyPreferences(privacy);
       setSessions(sessionList);
     },
     [client],
@@ -143,6 +155,7 @@ export function App({
       setGroups([]);
       setInvitations([]);
       setExportConsent(DEFAULT_CONSENT);
+      setPrivacyPreferences(DEFAULT_PRIVACY);
       setActiveCalendar({ kind: 'personal' });
       setWsState('offline');
       setBootstrapping(false);
@@ -156,14 +169,16 @@ export function App({
       client.listGroups(token),
       client.listPendingInvitations(token),
       client.getExportConsent(token),
+      client.getPrivacyPreferences(token),
     ])
-      .then(([me, list, groupList, inviteList, consent]) => {
+      .then(([me, list, groupList, inviteList, consent, privacy]) => {
         if (!active) return;
         setUser(me);
         setSessions(list);
         setGroups(groupList);
         setInvitations(inviteList);
         setExportConsent(consent);
+        setPrivacyPreferences(privacy);
       })
       .catch((err) => {
         if (!active) return;
@@ -386,6 +401,48 @@ export function App({
     setAnnouncement('Exported RFC 5545 .ics calendar file.');
   }
 
+  async function handleUpdatePrivacyPreferences(sessionRetentionDays: number): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const updated = await client.setPrivacyPreferences(token, { sessionRetentionDays });
+    setPrivacyPreferences(updated);
+    setAnnouncement(`Updated retention window to ${updated.sessionRetentionDays} days.`);
+  }
+
+  async function handleExportUserData(): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    const bundle = await client.exportUserData(token);
+    if (onDataExportDownloaded) {
+      onDataExportDownloaded(bundle);
+    } else if (typeof Blob !== 'undefined' && typeof URL.createObjectURL === 'function') {
+      const blob = new Blob([JSON.stringify(bundle, null, 2)], { type: 'application/json' });
+      const url = URL.createObjectURL(blob);
+      const a = document.createElement('a');
+      a.href = url;
+      a.download = 'study-planner-data.json';
+      document.body.appendChild(a);
+      a.click();
+      a.remove();
+      URL.revokeObjectURL(url);
+    }
+    setAnnouncement('Downloaded personal data export (JSON).');
+  }
+
+  async function handleDeleteAccount(password: string): Promise<void> {
+    if (!token) throw new ApiError(401, 'Authentication required');
+    await client.deleteAccount(token, password);
+    writeStoredToken(null);
+    setToken(null);
+    setUser(null);
+    setSessions([]);
+    setGroups([]);
+    setInvitations([]);
+    setExportConsent(DEFAULT_CONSENT);
+    setPrivacyPreferences(DEFAULT_PRIVACY);
+    setActiveCalendar({ kind: 'personal' });
+    setDraft(null);
+    setAnnouncement('Account permanently deleted.');
+  }
+
   async function handleCreateSession(input: {
     title: string;
     start: number;
@@ -478,12 +535,16 @@ export function App({
               invitations={invitations}
               activeCalendar={activeCalendar}
               exportConsent={exportConsent}
+              privacyPreferences={privacyPreferences}
               onSelectCalendar={(next) => void handleSelectCalendar(next)}
               onCreateGroup={handleCreateGroup}
               onInviteMember={handleInviteMember}
               onRespondInvitation={handleRespondInvitation}
               onUpdateExportConsent={handleUpdateExportConsent}
               onExportIcs={handleExportIcs}
+              onUpdatePrivacyPreferences={handleUpdatePrivacyPreferences}
+              onExportUserData={handleExportUserData}
+              onDeleteAccount={handleDeleteAccount}
             />
             <div className="calendar-main">
               {activeGroupName && (

@@ -38,7 +38,7 @@ async function main(): Promise<void> {
     store = new MemoryPlannerStore();
   }
 
-  const server = createPlannerServer(store);
+  const server = createPlannerServer(store, { rateLimits: false });
   server.listen(0, '127.0.0.1');
   await once(server, 'listening');
   const address = server.address();

@@ -1,6 +1,6 @@
 {
   "name": "collaborative-university-planner",
-  "version": "0.3.0",
+  "version": "0.4.0",
   "private": true,
   "type": "module",
   "engines": {
@@ -18,7 +18,8 @@
     "start": "npm run build && node dist/src/server.js",
     "benchmark": "npm run build:api && node dist/scripts/benchmark.js",
     "audit:ui": "npm run build && node dist/scripts/ui_audit.js",
-    "audit:collab": "npm run build:api && node dist/scripts/collab_audit.js"
+    "audit:collab": "npm run build:api && node dist/scripts/collab_audit.js",
+    "audit:hardening": "npm run build && node dist/scripts/hardening_audit.js"
   },
   "dependencies": {
     "pg": "^8.20.0",

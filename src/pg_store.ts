@@ -11,10 +11,12 @@ import {
 } from './auth.ts';
 import { PlannerError, type StudySession } from './planner.ts';
 import {
+  DEFAULT_RETENTION_DAYS,
   DEFAULT_TOKEN_TTL_MS,
   validateExpectedVersion,
   validateExportConsentInput,
   validateGroupName,
+  validatePrivacyPreferencesInput,
   validateSessionInput,
   type AuthResult,
   type CalendarExportConsent,
@@ -24,8 +26,11 @@ import {
   type GroupSession,
   type InvitationStatus,
   type PlannerStore,
+  type PrivacyPreferences,
+  type PurgeResult,
   type StudyGroup,
   type User,
+  type UserDataExport,
 } from './store.ts';
 
 type PgSessionRow = {
@@ -852,6 +857,158 @@ export class PostgresPlannerStore implements PlannerStore {
       includeGroupSessions: row.include_group_sessions,
       updatedAt: toIso(row.updated_at),
     };
+  }
+
+  async getPrivacyPreferences(userId: string): Promise<PrivacyPreferences> {
+    const res = await this.pool.query<{
+      session_retention_days: number;
+      updated_at: Date | string;
+    }>(
+      `SELECT session_retention_days, updated_at
+         FROM privacy_preferences
+        WHERE user_id = $1`,
+      [userId],
+    );
+    const row = res.rows[0];
+    if (!row) {
+      return { sessionRetentionDays: DEFAULT_RETENTION_DAYS, updatedAt: null };
+    }
+    return {
+      sessionRetentionDays: Number(row.session_retention_days),
+      updatedAt: toIso(row.updated_at),
+    };
+  }
+
+  async setPrivacyPreferences(userId: string, input: unknown): Promise<PrivacyPreferences> {
+    const parsed = validatePrivacyPreferencesInput(input);
+    const res = await this.pool.query<{
+      session_retention_days: number;
+      updated_at: Date | string;
+    }>(
+      `INSERT INTO privacy_preferences (user_id, session_retention_days, updated_at)
+       VALUES ($1, $2, now())
+       ON CONFLICT (user_id)
+       DO UPDATE SET session_retention_days = EXCLUDED.session_retention_days,
+                     updated_at = now()
+       RETURNING session_retention_days, updated_at`,
+      [userId, parsed.sessionRetentionDays],
+    );
+    const row = res.rows[0];
+    return {
+      sessionRetentionDays: Number(row.session_retention_days),
+      updatedAt: toIso(row.updated_at),
+    };
+  }
+
+  async exportUserData(user: User): Promise<UserDataExport> {
+    const [privacyPreferences, exportConsent, personalSessions, groups, pendingInvitations] =
+      await Promise.all([
+        this.getPrivacyPreferences(user.id),
+        this.getExportConsent(user.id),
+        this.listSessions(user.id),
+        this.listGroups(user.id),
+        this.listPendingInvitations(user.email),
+      ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      user: { id: user.id, email: user.email },
+      privacyPreferences,
+      exportConsent,
+      personalSessions,
+      groups,
+      pendingInvitations,
+    };
+  }
+
+  async purgeExpiredForUser(userId: string, nowMs = Date.now()): Promise<PurgeResult> {
+    const prefs = await this.getPrivacyPreferences(userId);
+    const cutoffMs = nowMs - prefs.sessionRetentionDays * 86_400_000;
+    const nowIso = new Date(nowMs).toISOString();
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const deletedSess = await client.query(
+        `DELETE FROM study_sessions
+          WHERE user_id = $1
+            AND end_ms < $2`,
+        [userId, cutoffMs],
+      );
+      const prunedTok = await client.query(
+        `DELETE FROM auth_tokens
+          WHERE user_id = $1
+            AND (revoked_at IS NOT NULL OR expires_at <= $2::timestamptz)`,
+        [userId, nowIso],
+      );
+      await client.query('COMMIT');
+      return {
+        deletedSessions: deletedSess.rowCount ?? 0,
+        prunedTokens: prunedTok.rowCount ?? 0,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async purgeExpiredRecords(nowMs = Date.now()): Promise<PurgeResult> {
+    const nowIso = new Date(nowMs).toISOString();
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      const deletedSess = await client.query(
+        `DELETE FROM study_sessions s
+          USING users u
+          LEFT JOIN privacy_preferences p ON p.user_id = u.id
+         WHERE s.user_id = u.id
+           AND s.end_ms < ($1::bigint - COALESCE(p.session_retention_days, $2)::bigint * 86400000)`,
+        [Math.floor(nowMs), DEFAULT_RETENTION_DAYS],
+      );
+      const prunedTok = await client.query(
+        `DELETE FROM auth_tokens
+          WHERE revoked_at IS NOT NULL
+             OR expires_at <= $1::timestamptz`,
+        [nowIso],
+      );
+      await client.query('COMMIT');
+      return {
+        deletedSessions: deletedSess.rowCount ?? 0,
+        prunedTokens: prunedTok.rowCount ?? 0,
+      };
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
+  }
+
+  async deleteAccount(userId: string, passwordInput: unknown): Promise<void> {
+    const password = typeof passwordInput === 'string' ? passwordInput : '';
+    const res = await this.pool.query<{ id: string; email: string; password_hash: string }>(
+      'SELECT id, email, password_hash FROM users WHERE id = $1',
+      [userId],
+    );
+    const record = res.rows[0];
+    const ok = await verifyPassword(password, record ? record.password_hash : DUMMY_PASSWORD_HASH);
+    if (!record || !ok) {
+      throw new PlannerError(401, 'Invalid password for account deletion');
+    }
+
+    const client = await this.pool.connect();
+    try {
+      await client.query('BEGIN');
+      await client.query('DELETE FROM group_invitations WHERE invited_email = $1', [record.email]);
+      await client.query('DELETE FROM users WHERE id = $1', [userId]);
+      await client.query('COMMIT');
+    } catch (err) {
+      await client.query('ROLLBACK').catch(() => undefined);
+      throw err;
+    } finally {
+      client.release();
+    }
   }
 
   async close(): Promise<void> {

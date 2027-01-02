@@ -12,6 +12,7 @@ const useEphemeral = process.argv.includes('--ephemeral-pg');
 const benchReport = parseArg('--benchmark-report');
 const uiAuditReport = parseArg('--ui-audit-report');
 const collabAuditReport = parseArg('--collab-audit-report');
+const hardeningAuditReport = parseArg('--hardening-audit-report');
 const explicitUrl = parseArg('--database-url') ?? process.env.DATABASE_URL;
 
 const pgEnv = { ...process.env, LC_ALL: 'C' };
@@ -55,9 +56,11 @@ try {
       'dist/test/auth.test.js',
       'dist/test/calendar.test.js',
       'dist/test/collaboration.integration.test.js',
+      'dist/test/hardening.test.js',
       'dist/test/ical.test.js',
       'dist/test/planner.test.js',
       'dist/test/postgres.integration.test.js',
+      'dist/test/privacy.integration.test.js',
       'dist/test/server.test.js',
       'dist/test/ui.integration.test.js',
       'dist/test/ws.test.js',
@@ -85,6 +88,14 @@ try {
     runOrThrow(
       process.execPath,
       ['dist/scripts/collab_audit.js', '--report', collabAuditReport],
+      testEnv,
+    );
+  }
+
+  if (hardeningAuditReport) {
+    runOrThrow(
+      process.execPath,
+      ['dist/scripts/hardening_audit.js', '--report', hardeningAuditReport],
       testEnv,
     );
   }

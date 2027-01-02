@@ -1,0 +1,207 @@
+{
+  "audit": "collaborative-university-planner-hardening-privacy-wcag",
+  "storage": "postgres",
+  "node_version": "v20.20.2",
+  "health_and_reliability": {
+    "healthz_status": 200,
+    "request_id_echoed": true,
+    "slowloris_timeouts_ms": {
+      "headers_timeout": 10000,
+      "request_timeout": 30000,
+      "keep_alive_timeout": 5000
+    },
+    "staging_artifacts_present": {
+      "dockerfile": true,
+      "dockerignore": true,
+      "deploy_workflow_wif": true,
+      "deployment_guide": true
+    }
+  },
+  "rate_limiting": {
+    "auth_burst_statuses": [
+      201,
+      201,
+      201,
+      201,
+      429,
+      429
+    ],
+    "auth_allowed_count": 4,
+    "auth_throttled_429_count": 2,
+    "xff_spoofing_blocked": true,
+    "ws_upgrades_allowed": 2,
+    "ws_upgrades_throttled_429": 1,
+    "duration_ms": 420.874
+  },
+  "privacy_and_retention": {
+    "retention_days_configured": 30,
+    "data_export_sessions": 2,
+    "purge_deleted_expired_sessions": 1,
+    "account_delete_status": 204,
+    "post_delete_auth_status": 401,
+    "lifecycle_duration_ms": 441.435
+  },
+  "wcag_2_1_aa": {
+    "overall_passed": true,
+    "html_lang_en": true,
+    "skip_to_main_link": true,
+    "css_focus_visible": true,
+    "css_prefers_reduced_motion": true,
+    "min_text_contrast_ratio": 5.91,
+    "min_nontext_contrast_ratio": 4.76,
+    "contrast_checks_passed": 14,
+    "contrast_checks_total": 14,
+    "contrast_checks": [
+      {
+        "name": "Primary text on page background",
+        "foreground": "#0f172a",
+        "background": "#f8fafc",
+        "ratio": 17.06,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Primary text on surface",
+        "foreground": "#0f172a",
+        "background": "#ffffff",
+        "ratio": 17.85,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Secondary text on surface",
+        "foreground": "#334155",
+        "background": "#ffffff",
+        "ratio": 10.35,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Secondary text on subtle surface",
+        "foreground": "#334155",
+        "background": "#f1f5f9",
+        "ratio": 9.45,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "White text on primary accent button",
+        "foreground": "#ffffff",
+        "background": "#1d4ed8",
+        "ratio": 6.7,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "White text on primary accent hover",
+        "foreground": "#ffffff",
+        "background": "#1e40af",
+        "ratio": 8.72,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "White text on danger button",
+        "foreground": "#ffffff",
+        "background": "#b91c1c",
+        "ratio": 6.47,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Danger alert text on danger background",
+        "foreground": "#b91c1c",
+        "background": "#fef2f2",
+        "ratio": 5.91,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Warning text on warning background",
+        "foreground": "#92400e",
+        "background": "#fffbeb",
+        "ratio": 6.84,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "OK badge text on OK background",
+        "foreground": "#166534",
+        "background": "#f0fdf4",
+        "ratio": 6.81,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Session chip text on accent soft bg",
+        "foreground": "#1e3a8a",
+        "background": "#e0ecff",
+        "ratio": 8.69,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Status banner text on status bg",
+        "foreground": "#1e3a8a",
+        "background": "#eff6ff",
+        "ratio": 9.52,
+        "minRequired": 4.5,
+        "passed": true
+      },
+      {
+        "name": "Focus ring on surface (non-text 3:1)",
+        "foreground": "#2563eb",
+        "background": "#ffffff",
+        "ratio": 5.17,
+        "minRequired": 3,
+        "passed": true
+      },
+      {
+        "name": "Strong input border on surface (non-text 3:1)",
+        "foreground": "#64748b",
+        "background": "#ffffff",
+        "ratio": 4.76,
+        "minRequired": 3,
+        "passed": true
+      }
+    ],
+    "dom_views": [
+      {
+        "view": "unauthenticated_auth_panel",
+        "passed": true,
+        "checkedControls": 5,
+        "checkedInputs": 2,
+        "checkedButtons": 3,
+        "hasSingleH1": true,
+        "hasMainLandmark": true,
+        "hasHeaderLandmark": true,
+        "hasLiveStatusRegion": true,
+        "violations": []
+      },
+      {
+        "view": "authenticated_workspace_and_privacy",
+        "passed": true,
+        "checkedControls": 18,
+        "checkedInputs": 4,
+        "checkedButtons": 14,
+        "hasSingleH1": true,
+        "hasMainLandmark": true,
+        "hasHeaderLandmark": true,
+        "hasLiveStatusRegion": true,
+        "violations": []
+      },
+      {
+        "view": "session_editor_modal_dialog",
+        "passed": true,
+        "checkedControls": 24,
+        "checkedInputs": 8,
+        "checkedButtons": 16,
+        "hasSingleH1": true,
+        "hasMainLandmark": true,
+        "hasHeaderLandmark": true,
+        "hasLiveStatusRegion": true,
+        "violations": []
+      }
+    ]
+  }
+}

@@ -53,7 +53,30 @@ export type CalendarExportConsent = {
   updatedAt: string | null;
 };
 
+export type PrivacyPreferences = {
+  sessionRetentionDays: number;
+  updatedAt: string | null;
+};
+
+export type UserDataExport = {
+  exportedAt: string;
+  user: User;
+  privacyPreferences: PrivacyPreferences;
+  exportConsent: CalendarExportConsent;
+  personalSessions: StudySession[];
+  groups: StudyGroup[];
+  pendingInvitations: GroupInvitation[];
+};
+
+export type PurgeResult = {
+  deletedSessions: number;
+  prunedTokens: number;
+};
+
 export const DEFAULT_TOKEN_TTL_MS = 24 * 60 * 60 * 1000;
+export const DEFAULT_RETENTION_DAYS = 365;
+export const MIN_RETENTION_DAYS = 7;
+export const MAX_RETENTION_DAYS = 1095;
 
 export function validateSessionInput(input: unknown): SessionInput {
   if (!input || typeof input !== 'object' || Array.isArray(input)) {
@@ -110,6 +133,27 @@ export function validateExportConsentInput(input: unknown): {
   };
 }
 
+export function validatePrivacyPreferencesInput(input: unknown): {
+  sessionRetentionDays: number;
+} {
+  if (!input || typeof input !== 'object' || Array.isArray(input)) {
+    throw new PlannerError(400, 'Expected privacy preferences object');
+  }
+  const { sessionRetentionDays } = input as Record<string, unknown>;
+  if (
+    typeof sessionRetentionDays !== 'number' ||
+    !Number.isSafeInteger(sessionRetentionDays) ||
+    sessionRetentionDays < MIN_RETENTION_DAYS ||
+    sessionRetentionDays > MAX_RETENTION_DAYS
+  ) {
+    throw new PlannerError(
+      400,
+      `sessionRetentionDays must be an integer between ${MIN_RETENTION_DAYS} and ${MAX_RETENTION_DAYS}`,
+    );
+  }
+  return { sessionRetentionDays };
+}
+
 export interface PlannerStore {
   readonly storageType: 'memory' | 'postgres';
   ping(): Promise<void>;
@@ -164,6 +208,14 @@ export interface PlannerStore {
   // Consent-gated calendar export
   getExportConsent(userId: string): Promise<CalendarExportConsent>;
   setExportConsent(userId: string, input: unknown): Promise<CalendarExportConsent>;
+
+  // Privacy, data portability, retention hygiene & self-service account erasure
+  getPrivacyPreferences(userId: string): Promise<PrivacyPreferences>;
+  setPrivacyPreferences(userId: string, input: unknown): Promise<PrivacyPreferences>;
+  exportUserData(user: User): Promise<UserDataExport>;
+  purgeExpiredForUser(userId: string, nowMs?: number): Promise<PurgeResult>;
+  purgeExpiredRecords(nowMs?: number): Promise<PurgeResult>;
+  deleteAccount(userId: string, passwordInput: unknown): Promise<void>;
 
   close(): Promise<void>;
 }

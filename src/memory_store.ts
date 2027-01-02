@@ -10,10 +10,12 @@ import {
 } from './auth.ts';
 import { Planner, PlannerError, type StudySession } from './planner.ts';
 import {
+  DEFAULT_RETENTION_DAYS,
   DEFAULT_TOKEN_TTL_MS,
   validateExpectedVersion,
   validateExportConsentInput,
   validateGroupName,
+  validatePrivacyPreferencesInput,
   type AuthResult,
   type CalendarExportConsent,
   type GroupInvitation,
@@ -22,8 +24,11 @@ import {
   type GroupSession,
   type InvitationStatus,
   type PlannerStore,
+  type PrivacyPreferences,
+  type PurgeResult,
   type StudyGroup,
   type User,
+  type UserDataExport,
 } from './store.ts';
 
 type UserRecord = User & { passwordHash: string };
@@ -58,6 +63,7 @@ export class MemoryPlannerStore implements PlannerStore {
   private readonly groups = new Map<string, GroupRecord>();
   private readonly invitations = new Map<string, InvitationRecord>();
   private readonly exportConsents = new Map<string, CalendarExportConsent>();
+  private readonly privacyPrefs = new Map<string, PrivacyPreferences>();
   private readonly tokenTtlMs: number;
 
   constructor(options?: { tokenTtlMs?: number }) {
@@ -407,6 +413,115 @@ export class MemoryPlannerStore implements PlannerStore {
     };
     this.exportConsents.set(userId, updated);
     return { ...updated };
+  }
+
+  async getPrivacyPreferences(userId: string): Promise<PrivacyPreferences> {
+    const rec = this.privacyPrefs.get(userId);
+    if (!rec) {
+      return { sessionRetentionDays: DEFAULT_RETENTION_DAYS, updatedAt: null };
+    }
+    return { ...rec };
+  }
+
+  async setPrivacyPreferences(userId: string, input: unknown): Promise<PrivacyPreferences> {
+    const parsed = validatePrivacyPreferencesInput(input);
+    const updated: PrivacyPreferences = {
+      sessionRetentionDays: parsed.sessionRetentionDays,
+      updatedAt: new Date().toISOString(),
+    };
+    this.privacyPrefs.set(userId, updated);
+    return { ...updated };
+  }
+
+  async exportUserData(user: User): Promise<UserDataExport> {
+    const [privacyPreferences, exportConsent, personalSessions, groups, pendingInvitations] =
+      await Promise.all([
+        this.getPrivacyPreferences(user.id),
+        this.getExportConsent(user.id),
+        this.listSessions(user.id),
+        this.listGroups(user.id),
+        this.listPendingInvitations(user.email),
+      ]);
+    return {
+      exportedAt: new Date().toISOString(),
+      user: { id: user.id, email: user.email },
+      privacyPreferences,
+      exportConsent,
+      personalSessions,
+      groups,
+      pendingInvitations,
+    };
+  }
+
+  async purgeExpiredForUser(userId: string, nowMs = Date.now()): Promise<PurgeResult> {
+    const prefs = await this.getPrivacyPreferences(userId);
+    const cutoffMs = nowMs - prefs.sessionRetentionDays * 86_400_000;
+    let deletedSessions = 0;
+    const planner = this.plannersByUser.get(userId);
+    if (planner) {
+      for (const s of planner.list()) {
+        if (s.end < cutoffMs) {
+          planner.delete(s.id, s.version);
+          deletedSessions += 1;
+        }
+      }
+    }
+    let prunedTokens = 0;
+    for (const [hash, rec] of this.tokensByHash) {
+      if (rec.userId === userId && (rec.revoked || rec.expiresAtMs <= nowMs)) {
+        this.tokensByHash.delete(hash);
+        prunedTokens += 1;
+      }
+    }
+    return { deletedSessions, prunedTokens };
+  }
+
+  async purgeExpiredRecords(nowMs = Date.now()): Promise<PurgeResult> {
+    let deletedSessions = 0;
+    let prunedTokens = 0;
+    for (const userId of this.usersById.keys()) {
+      const res = await this.purgeExpiredForUser(userId, nowMs);
+      deletedSessions += res.deletedSessions;
+      prunedTokens += res.prunedTokens;
+    }
+    return { deletedSessions, prunedTokens };
+  }
+
+  async deleteAccount(userId: string, passwordInput: unknown): Promise<void> {
+    const record = this.usersById.get(userId);
+    const password = typeof passwordInput === 'string' ? passwordInput : '';
+    const ok = await verifyPassword(password, record ? record.passwordHash : DUMMY_PASSWORD_HASH);
+    if (!record || !ok) {
+      throw new PlannerError(401, 'Invalid password for account deletion');
+    }
+    this.usersById.delete(userId);
+    this.usersByEmail.delete(record.email);
+    this.plannersByUser.delete(userId);
+    this.exportConsents.delete(userId);
+    this.privacyPrefs.delete(userId);
+    for (const [hash, tok] of this.tokensByHash) {
+      if (tok.userId === userId) {
+        this.tokensByHash.delete(hash);
+      }
+    }
+    const ownedGroupIds = new Set<string>();
+    for (const [gid, grp] of this.groups) {
+      if (grp.ownerUserId === userId) {
+        ownedGroupIds.add(gid);
+        this.groups.delete(gid);
+      } else {
+        grp.members.delete(userId);
+      }
+    }
+    for (const [invId, inv] of this.invitations) {
+      if (
+        ownedGroupIds.has(inv.groupId) ||
+        inv.invitedByUserId === userId ||
+        inv.invitedEmail === record.email
+      ) {
+        this.invitations.delete(invId);
+      }
+    }
   }
 
   async close(): Promise<void> {

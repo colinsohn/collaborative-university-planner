@@ -1,10 +1,10 @@
 # Architecture & API Contract (`collaborative-university-planner`)
 
-## 1. Current Scope (Phase 3 Month 2 — Multi-User Study Groups, Real-Time WebSockets & Consent-Gated iCal Export)
+## 1. Current Scope (Phase 3 Months 1–3 Complete — Hardened Collaborative Study Planner)
 
-This repository implements an **authenticated, multi-user collaborative study-session planner**: a TypeScript/Node.js HTTP + RFC 6455 WebSocket server backed by PostgreSQL (`btree_gist` exclusion constraints for personal and shared study-group non-overlap enforcement), paired with an **accessible React 19 + Vite weekly calendar & collaboration UI** served from the same origin under strict Content-Security-Policy headers, plus a zero-setup in-memory store (`MemoryPlannerStore`) for offline development and unit tests.
+This repository implements an **authenticated, multi-user collaborative study-session planner**: a TypeScript/Node.js HTTP + RFC 6455 WebSocket server backed by PostgreSQL (`btree_gist` exclusion constraints for personal and shared study-group non-overlap enforcement), bounded-memory token-bucket rate limiting, privacy/retention & self-service account erasure controls, paired with a **WCAG 2.1 AA-audited React 19 + Vite weekly calendar & collaboration UI** served under strict Content-Security-Policy headers, plus scale-to-zero Cloud Run staging templates (`Dockerfile`, `.github/workflows/deploy.yml`, `DEPLOYMENT.md`).
 
-> **Truthful Status**: Phase 3 Months 1–2 deliver the accessible React calendar UI (`web/src/`), authentication (`scrypt` + SHA-256 hashed bearer tokens), PostgreSQL `btree_gist` persistence for personal and study-group sessions, owner-managed study-group invitations, dependency-free RFC 6455 WebSocket live updates with single-use tickets and `sinceSeq` catch-up, and consent-gated RFC 5545 `.ics` export. Reliability hardening, rate limiting, full WCAG audit, and staging deployment remain scheduled in Phase 3 Month 3 (`ROADMAP.md`). The server defaults to loopback (`127.0.0.1`) and must sit behind TLS before any external exposure.
+> **Truthful Status**: Phase 3 Months 1–3 code, automated PostgreSQL/WebSocket/WCAG/rate-limit audits, and container/staging templates are implemented and verified in CI. No live cloud service has been provisioned without user authorization, and no real student pilot has been conducted yet (no fabricated users or feedback). The server defaults to loopback (`127.0.0.1:3000`) with `TRUST_PROXY=false` and must sit behind TLS before external exposure.
 
 ## 2. Domain, Collaboration & Concurrency Invariants (`src/planner.ts`, `db/migrations/`, `src/pg_store.ts`)
 
@@ -13,46 +13,53 @@ This repository implements an **authenticated, multi-user collaborative study-se
    - `start`, `end`: non-negative safe integers (`Number.isSafeInteger`) representing Unix epoch milliseconds with `end > start`.
    - `email`: trimmed, lowercased, `3..=254` chars matching valid email syntax.
    - `password`: `10..=128` characters.
+   - `sessionRetentionDays`: safe integer `7..=1095` (default `365`).
    - Violations return `PlannerError(400, ...)`.
 2. **Database-Enforced Half-Open Interval Conflict Detection (`[start, end)`)**:
-   - Two sessions $A = [s_A, e_A)$ and $B = [s_B, e_B)$ in the same calendar scope overlap if and only if $s_A < e_B \land s_B < e_A$. Touching endpoints ($e_A = s_B$) are valid.
    - Personal calendars (`study_sessions`) enforce `EXCLUDE USING gist (user_id WITH =, int8range(start_ms, end_ms, '[)') WITH &&)`.
    - Shared study-group calendars (`group_sessions`) enforce `EXCLUDE USING gist (group_id WITH =, int8range(start_ms, end_ms, '[)') WITH &&)`.
    - Concurrent overlapping writes within the same scope fail atomically with SQLSTATE `23P01` -> `409 Conflict`.
 3. **Atomic Optimistic Concurrency Control & Anti-Enumeration**:
-   - Personal and group session updates/deletes execute atomic compare-and-swap SQL filtered by `(id, scope_id, version)`, returning `409 Stale version` on version mismatch and `404` on missing or unauthorized resources so cross-user/cross-group IDs cannot be enumerated.
-   - Only active `group_members` can view or mutate a study group's sessions (`404 Study group not found` for non-members).
-   - Only `role = 'owner'` members may issue or revoke invitations (`403` for non-owner members, `404` for non-members). Partial unique index `group_invitations_pending_unique` rejects duplicate pending invitations (`409`).
-   - Invitations may only be accepted or declined by the matching `invited_email` user (`404` for any other user).
+   - Personal and group session updates/deletes execute atomic compare-and-swap SQL filtered by `(id, scope_id, version)`, returning `409 Stale version` on version mismatch and `404` on missing or unauthorized resources.
+   - Only active `group_members` can view or mutate a study group's sessions (`404` for non-members); only `role = 'owner'` members may issue or revoke invitations (`403` for non-owner members, `404` for non-members).
 
-## 3. Authentication, WebSockets & Privacy Controls (`src/auth.ts`, `src/ws.ts`, `src/ical.ts`, `src/server.ts`)
+## 3. Authentication, Rate Limiting, Privacy & WebSocket Controls (`src/auth.ts`, `src/rate_limit.ts`, `src/ws.ts`, `src/ical.ts`, `src/wcag.ts`, `src/server.ts`)
 
 - **Password Hashing & Bearer Tokens**: Salted `crypto.scrypt` (`N=16384, r=8, p=1, keylen=64`) with `timingSafeEqual` and dummy verification for unknown emails; 32-byte CSPRNG bearer tokens stored exclusively as SHA-256 digests (`auth_tokens.token_hash`) with TTL and `/auth/logout` revocation.
-- **RFC 6455 WebSocket Transport (`src/ws.ts`)**:
-  - Upgrades on `GET /ws` require either a single-use 30-second upgrade ticket (`POST /ws/ticket`, passed as `?ticket=...` so browser URLs never carry long-lived bearer tokens) or an `Authorization: Bearer` header.
-  - Enforces RFC 6455 §5.1 client masking (`1002` close on unmasked client frames), `16 KiB` max client frame size (`1009`), control-frame bounds (`<= 125 B`, unfragmented), bounded connection cap (`256` -> `429`), and server heartbeat pings.
-  - Events carry monotonic sequence numbers (`seq`) and are delivered exclusively to authorized recipients (`userId` for personal events, active `group_members` for group events). Reconnecting clients pass `?sinceSeq=<N>` (or send `{ type: "sync", sinceSeq }`) to replay missed events from the bounded ring buffer or trigger `resync_required` for full REST reconciliation.
-- **Consent-Gated RFC 5545 `.ics` Export (`src/ical.ts`)**:
-  - `calendar_export_consents` defaults to `ical_export_enabled = false, include_group_sessions = false`.
-  - `GET /export/calendar.ics` fails closed with `403` unless `ical_export_enabled === true`. Shared study-group sessions are included only when `include_group_sessions === true` and only for groups where the caller is an active member.
-  - Output conforms to RFC 5545 (`\r\n` CRLF endings, `\`/`;`/`,`/`\n` escaping, 75-octet UTF-8 folding, UTC `DTSTART`/`DTEND`/`DTSTAMP`, deterministic `UID`).
-- **HTTP & Static SPA Hardening**: API responses emit `Cache-Control: no-store`, `X-Content-Type-Options: nosniff`, `X-Frame-Options: DENY`, and enforce a `16 KiB` body cap (`413`). Static SPA routes (`dist/public/`) emit strict `Content-Security-Policy` (`default-src 'self'; script-src 'self'; style-src 'self'; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'`), `Referrer-Policy: no-referrer`, and fail-closed `404` path-traversal checks.
+- **Bounded-Memory Token-Bucket Rate Limiting (`src/rate_limit.ts`)**:
+  - Separate buckets for `auth` (`15/min`), `api` (`300/min`), and `wsUpgrade` (`30/min`) per client IP, capped at `maxKeys = 4,096` with idle/oldest eviction against IP-spray memory exhaustion.
+  - Emits `X-RateLimit-Limit`, `X-RateLimit-Remaining`, `X-RateLimit-Reset`, and `Retry-After` on HTTP `429` (and `429` on WebSocket upgrade).
+  - Ignores `X-Forwarded-For` unless `trustProxy: true` (`TRUST_PROXY=true`) is explicitly enabled behind a trusted TLS proxy.
+- **Reliability & Health Probes (`src/server.ts`)**:
+  - `GET /health` and `GET /healthz` wrap `store.ping()` in a bounded 2-second timeout so stalled database connections fail fast with `503`.
+  - Sets HTTP slowloris bounds (`headersTimeout = 10s`, `requestTimeout = 30s`, `keepAliveTimeout = 5s`), attaches sanitized `X-Request-Id` correlation headers, and gracefully closes WebSockets, HTTP server, and PostgreSQL pool on `SIGINT`/`SIGTERM`.
+- **Privacy, Retention & Account Erasure (`db/migrations/003_privacy_and_retention.sql`)**:
+  - `GET/PUT /privacy/preferences`: configures per-user `sessionRetentionDays` (`7..=1095`).
+  - `GET /privacy/data-export`: returns caller-scoped JSON portability bundle excluding `password_hash` and `token_hash`.
+  - `POST /privacy/purge-expired`: deletes the caller's past personal sessions older than `now - sessionRetentionDays` and prunes revoked/expired tokens.
+  - `DELETE /account`: requires current password re-verification, deletes pending invitations and cascades all user-owned database rows, and terminates active WebSocket connections (`1008`).
+- **RFC 6455 WebSocket Transport & Consent-Gated `.ics` Export**:
+  - Single-use 30-second `/ws/ticket` upgrades, RFC 6455 client masking and `16 KiB` frame caps, authorized member-only fan-out, and `?sinceSeq=N` replay / `resync_required`.
+  - `GET /export/calendar.ics` fails closed (`403`) until explicit opt-in via `PUT /export/consent`, conforming to RFC 5545 CRLF and 75-octet UTF-8 folding.
+- **WCAG 2.1 AA Verification (`src/wcag.ts`)**:
+  - Verifies exact sRGB relative luminance contrast (`>= 4.5:1` text, `>= 3.0:1` UI controls/focus rings), `:focus-visible`, `prefers-reduced-motion`, `<html lang="en">`, skip link, and rendered DOM landmark/label/grid/dialog invariants.
 
 ## 4. HTTP & WebSocket API Contract (`src/server.ts`, `src/ws.ts`)
 
 | Method & Path | Auth | Request Body | Success Response | Error Statuses |
 | --- | --- | --- | --- | --- |
-| `GET /health` | Public | None | `200 OK` `{"status":"ok","storage":"memory"\|"postgres"}` | `503` |
-| `POST /auth/register`, `/auth/login` | Public | `{"email", "password"}` | `201` / `200` `{"user", "token", "expiresAt"}` | `400`, `401`, `409`, `413` |
-| `POST /auth/logout`, `GET /auth/me` | Bearer | None | `204` / `200` `User` | `401` |
-| `POST /ws/ticket` | Bearer | None | `200 OK` `{"ticket": string, "expiresAt": string}` | `401` |
+| `GET /health`, `GET /healthz` | Public | None | `200 OK` `{"status":"ok","storage":"memory"\|"postgres"}` | `503` |
+| `POST /auth/register`, `/auth/login` | Public (Auth RL) | `{"email", "password"}` | `201` / `200` `{"user", "token", "expiresAt"}` | `400`, `401`, `409`, `413`, `429` |
+| `POST /auth/logout`, `GET /auth/me` | Bearer | None | `204` / `200` `User` | `401`, `429` |
+| `POST /ws/ticket` | Bearer | None | `200 OK` `{"ticket": string, "expiresAt": string}` | `401`, `429` |
 | `GET /ws?ticket=...[&sinceSeq=N]` | Ticket or Bearer | WebSocket Upgrade (`RFC 6455`) | `101 Switching Protocols` -> ordered JSON events | `400`, `401`, `429` |
-| `GET/POST /sessions`, `PUT/DELETE /sessions/:id` | Bearer | Personal `SessionInput` (+ `version`) | `200` / `201` / `204` | `400`, `401`, `404`, `409`, `413` |
-| `GET /groups`, `POST /groups` | Bearer | `{"name": string}` | `200` `StudyGroup[]` / `201` `StudyGroup` | `400`, `401`, `413` |
-| `POST /groups/:id/invitations` | Bearer (Owner) | `{"email": string}` | `201 Created` `GroupInvitation` | `400`, `401`, `403`, `404`, `409` |
-| `DELETE /groups/:id/invitations/:invId` | Bearer (Owner) | None | `204 No Content` | `401`, `403`, `404`, `409` |
-| `POST /groups/:id/leave` | Bearer (Member) | None | `204 No Content` | `400`, `401`, `404` |
-| `GET /invitations`, `POST /invitations/:id/{accept,decline}` | Bearer (Invitee) | None | `200 OK` `GroupInvitation[]` / `GroupInvitation` | `401`, `404`, `409` |
-| `GET/POST /groups/:id/sessions`, `PUT/DELETE /groups/:id/sessions/:sid` | Bearer (Member) | Group `SessionInput` (+ `version`) | `200` / `201` / `204` | `400`, `401`, `404`, `409`, `413` |
-| `GET/PUT /export/consent` | Bearer | `{"icalExportEnabled": bool, "includeGroupSessions": bool}` | `200 OK` `CalendarExportConsent` | `400`, `401` |
-| `GET /export/calendar.ics` | Bearer + Consent | None | `200 OK` `text/calendar; charset=utf-8` | `401`, `403` |
+| `GET/POST /sessions`, `PUT/DELETE /sessions/:id` | Bearer | Personal `SessionInput` (+ `version`) | `200` / `201` / `204` | `400`, `401`, `404`, `409`, `413`, `429` |
+| `GET/POST /groups`, `POST /groups/:id/leave` | Bearer | `{"name": string}` / None | `200` / `201` / `204` | `400`, `401`, `404`, `413`, `429` |
+| `POST/DELETE /groups/:id/invitations[/:invId]` | Bearer (Owner) | `{"email": string}` / None | `201` / `204` | `400`, `401`, `403`, `404`, `409`, `429` |
+| `GET /invitations`, `POST /invitations/:id/{accept,decline}` | Bearer (Invitee) | None | `200 OK` | `401`, `404`, `409`, `429` |
+| `GET/POST/PUT/DELETE /groups/:id/sessions[/:sid]` | Bearer (Member) | Group `SessionInput` (+ `version`) | `200` / `201` / `204` | `400`, `401`, `404`, `409`, `413`, `429` |
+| `GET/PUT /export/consent`, `GET /export/calendar.ics` | Bearer (+ Consent) | Consent toggles / None | `200 OK` JSON / `text/calendar` | `400`, `401`, `403`, `429` |
+| `GET/PUT /privacy/preferences` | Bearer | `{"sessionRetentionDays": int}` | `200 OK` `PrivacyPreferences` | `400`, `401`, `429` |
+| `GET /privacy/data-export` | Bearer | None | `200 OK` `UserDataExport` JSON | `401`, `429` |
+| `POST /privacy/purge-expired` | Bearer | None | `200 OK` `{"deletedSessions", "prunedTokens"}` | `401`, `429` |
+| `DELETE /account` | Bearer + Password | `{"password": string}` | `204 No Content` | `400`, `401`, `429` |

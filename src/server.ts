@@ -1,3 +1,4 @@
+import { randomUUID } from 'node:crypto';
 import { existsSync, readFileSync, statSync } from 'node:fs';
 import { createServer, type IncomingMessage, type Server, type ServerResponse } from 'node:http';
 import { extname, resolve, sep } from 'node:path';
@@ -9,10 +10,18 @@ import { renderICalendar } from './ical.ts';
 import { MemoryPlannerStore } from './memory_store.ts';
 import { PostgresPlannerStore } from './pg_store.ts';
 import { PlannerError } from './planner.ts';
+import {
+  createServerRateLimiters,
+  rateLimitHeaders,
+  resolveClientIp,
+  type RateLimitConfig,
+} from './rate_limit.ts';
 import type { GroupSession, PlannerStore, User } from './store.ts';
 import { RealtimeHub } from './ws.ts';
 
 const MAX_BODY_BYTES = 16_384;
+const DEFAULT_HEALTH_TIMEOUT_MS = 2_000;
+const REQUEST_ID_RE = /^[A-Za-z0-9._-]{1,64}$/;
 
 const WEB_CSP =
   "default-src 'self'; script-src 'self'; style-src 'self'; img-src 'self' data:; connect-src 'self' ws: wss:; base-uri 'none'; frame-ancestors 'none'; form-action 'self'";
@@ -30,6 +39,33 @@ const STATIC_MIME_TYPES: Record<string, string> = {
 export interface PlannerServerOptions {
   staticDir?: string;
   realtimeHub?: RealtimeHub;
+  rateLimits?: RateLimitConfig | false;
+  trustProxy?: boolean;
+  healthTimeoutMs?: number;
+}
+
+function resolveRequestId(req: IncomingMessage): string {
+  const raw = req.headers['x-request-id'];
+  const val = Array.isArray(raw) ? raw[0] : raw;
+  if (val && REQUEST_ID_RE.test(val.trim())) {
+    return val.trim();
+  }
+  return randomUUID();
+}
+
+async function pingWithTimeout(store: PlannerStore, timeoutMs: number): Promise<void> {
+  let timer: ReturnType<typeof setTimeout> | undefined;
+  try {
+    await Promise.race([
+      store.ping(),
+      new Promise<never>((_, reject) => {
+        timer = setTimeout(() => reject(new Error('Health check timed out')), timeoutMs);
+        timer.unref();
+      }),
+    ]);
+  } finally {
+    if (timer) clearTimeout(timer);
+  }
 }
 
 function tryServeStatic(
@@ -132,14 +168,24 @@ export function createPlannerServer(
 ): Server {
   const staticRoot = options?.staticDir ? resolve(options.staticDir) : null;
   const hub = options?.realtimeHub ?? new RealtimeHub();
+  const trustProxy = options?.trustProxy ?? false;
+  const healthTimeoutMs = options?.healthTimeoutMs ?? DEFAULT_HEALTH_TIMEOUT_MS;
+  const limiters =
+    options?.rateLimits === false ? null : createServerRateLimiters(options?.rateLimits);
 
   const httpServer = createServer(async (req, res) => {
+    const requestId = resolveRequestId(req);
+    let extraHeaders: Record<string, string> = {};
+
     function send(status: number, data?: unknown): void {
       res.writeHead(status, {
         'Content-Type': 'application/json; charset=utf-8',
         'Cache-Control': 'no-store',
         'X-Content-Type-Options': 'nosniff',
         'X-Frame-Options': 'DENY',
+        'Referrer-Policy': 'no-referrer',
+        'X-Request-Id': requestId,
+        ...extraHeaders,
       });
       res.end(data === undefined ? undefined : JSON.stringify(data));
     }
@@ -151,12 +197,25 @@ export function createPlannerServer(
         return;
       }
 
-      if (req.method === 'GET' && path === '/health') {
+      if (req.method === 'GET' && (path === '/health' || path === '/healthz')) {
         try {
-          await store.ping();
+          await pingWithTimeout(store, healthTimeoutMs);
           return send(200, { status: 'ok', storage: store.storageType });
         } catch {
           return send(503, { status: 'unavailable', storage: store.storageType });
+        }
+      }
+
+      if (limiters) {
+        const clientIp = resolveClientIp(req, trustProxy);
+        const isAuthEndpoint =
+          req.method === 'POST' && (path === '/auth/register' || path === '/auth/login');
+        const decision = isAuthEndpoint
+          ? limiters.auth.consume(clientIp)
+          : limiters.api.consume(clientIp);
+        extraHeaders = rateLimitHeaders(decision);
+        if (!decision.allowed) {
+          return send(429, { error: 'Too many requests; retry later' });
         }
       }
 
@@ -429,9 +488,41 @@ export function createPlannerServer(
           'Cache-Control': 'no-store',
           'X-Content-Type-Options': 'nosniff',
           'X-Frame-Options': 'DENY',
+          'Referrer-Policy': 'no-referrer',
+          'X-Request-Id': requestId,
+          ...extraHeaders,
         });
         res.end(ics);
         return;
+      }
+
+      // Privacy, data portability, retention hygiene & self-service account erasure
+      if (req.method === 'GET' && path === '/privacy/preferences') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.getPrivacyPreferences(user.id));
+      }
+
+      if (req.method === 'PUT' && path === '/privacy/preferences') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.setPrivacyPreferences(user.id, await readJsonObject(req)));
+      }
+
+      if (req.method === 'GET' && path === '/privacy/data-export') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.exportUserData(user));
+      }
+
+      if (req.method === 'POST' && path === '/privacy/purge-expired') {
+        const { user } = await requireAuth(req, store);
+        return send(200, await store.purgeExpiredForUser(user.id));
+      }
+
+      if (req.method === 'DELETE' && path === '/account') {
+        const { user } = await requireAuth(req, store);
+        const input = await readJsonObject(req);
+        await store.deleteAccount(user.id, input.password);
+        hub.disconnectUser(user.id, 1008, 'Account deleted');
+        return send(204);
       }
 
       return send(404, { error: 'Not found' });
@@ -443,7 +534,21 @@ export function createPlannerServer(
     }
   });
 
-  hub.attachToServer(httpServer, (token) => store.authenticate(token));
+  // Slowloris and idle-connection reliability bounds.
+  httpServer.headersTimeout = 10_000;
+  httpServer.requestTimeout = 30_000;
+  httpServer.keepAliveTimeout = 5_000;
+
+  hub.attachToServer(
+    httpServer,
+    (token) => store.authenticate(token),
+    limiters
+      ? {
+          checkUpgradeAllowed: (req) =>
+            limiters.wsUpgrade.consume(resolveClientIp(req, trustProxy)).allowed,
+        }
+      : undefined,
+  );
   return httpServer;
 }
 
@@ -453,6 +558,7 @@ export const server = createPlannerServer(defaultStore);
 async function startCli(): Promise<void> {
   const host = process.env.HOST ?? '127.0.0.1';
   const port = Number(process.env.PORT ?? '3000');
+  const trustProxy = process.env.TRUST_PROXY === 'true';
   let activeStore: PlannerStore = defaultStore;
   if (process.env.DATABASE_URL) {
     const pool = new pg.Pool({ connectionString: process.env.DATABASE_URL });
@@ -463,10 +569,31 @@ async function startCli(): Promise<void> {
   const staticDir =
     process.env.STATIC_DIR ??
     (existsSync(resolve(defaultStaticDir, 'index.html')) ? defaultStaticDir : undefined);
-  const activeServer = createPlannerServer(activeStore, { staticDir });
+  const hub = new RealtimeHub();
+  const activeServer = createPlannerServer(activeStore, {
+    staticDir,
+    realtimeHub: hub,
+    trustProxy,
+  });
+
+  let shuttingDown = false;
+  const shutdown = (signal: string) => {
+    if (shuttingDown) return;
+    shuttingDown = true;
+    console.log(`Received ${signal}; shutting down planner server gracefully...`);
+    hub.closeAll();
+    activeServer.close(() => {
+      void activeStore.close().finally(() => process.exit(0));
+    });
+    const forceTimer = setTimeout(() => process.exit(1), 5_000);
+    forceTimer.unref();
+  };
+  process.on('SIGINT', () => shutdown('SIGINT'));
+  process.on('SIGTERM', () => shutdown('SIGTERM'));
+
   activeServer.listen(port, host, () => {
     console.log(
-      `Planner server listening on http://${host}:${port} (storage=${activeStore.storageType}, ui=${staticDir ? 'enabled' : 'disabled'})`,
+      `Planner server listening on http://${host}:${port} (storage=${activeStore.storageType}, ui=${staticDir ? 'enabled' : 'disabled'}, trustProxy=${trustProxy})`,
     );
   });
 }

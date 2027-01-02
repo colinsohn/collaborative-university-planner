@@ -6,18 +6,18 @@
     "index_html_bytes": 494,
     "assets": [
       {
-        "file": "index-AHe-WLmK.css",
-        "raw_bytes": 7826,
-        "gzip_bytes": 2091
+        "file": "index-bR9dHMzT.css",
+        "raw_bytes": 8203,
+        "gzip_bytes": 2220
       },
       {
-        "file": "index-DbCnpmXo.js",
-        "raw_bytes": 220966,
-        "gzip_bytes": 68693
+        "file": "index-nRNwDp9I.js",
+        "raw_bytes": 224823,
+        "gzip_bytes": 69443
       }
     ],
-    "total_raw_bytes": 228792,
-    "total_gzip_bytes": 70784
+    "total_raw_bytes": 233026,
+    "total_gzip_bytes": 71663
   },
   "http_security": {
     "index_status": 200,
@@ -31,9 +31,9 @@
     "asset_cache_control": "public, max-age=31536000, immutable"
   },
   "measured_latency_ms": {
-    "index_html_get": 49.063,
-    "js_bundle_get": 12.046,
-    "full_auth_crud_logout_flow": 219.275
+    "index_html_get": 25.893,
+    "js_bundle_get": 6.617,
+    "full_auth_crud_logout_flow": 151.802
   },
   "verified_flow": {
     "health_storage": "postgres",

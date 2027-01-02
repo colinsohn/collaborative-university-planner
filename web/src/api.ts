@@ -56,6 +56,26 @@ export type CalendarExportConsent = {
   updatedAt: string | null;
 };
 
+export type PrivacyPreferences = {
+  sessionRetentionDays: number;
+  updatedAt: string | null;
+};
+
+export type UserDataExport = {
+  exportedAt: string;
+  user: User;
+  privacyPreferences: PrivacyPreferences;
+  exportConsent: CalendarExportConsent;
+  personalSessions: StudySession[];
+  groups: StudyGroup[];
+  pendingInvitations: GroupInvitation[];
+};
+
+export type PurgeResult = {
+  deletedSessions: number;
+  prunedTokens: number;
+};
+
 export type WsTicketResponse = {
   ticket: string;
   expiresAt: string;
@@ -80,6 +100,10 @@ export class ApiError extends Error {
 
   get isStaleVersion(): boolean {
     return this.status === 409 && /stale version/i.test(this.message);
+  }
+
+  get isRateLimited(): boolean {
+    return this.status === 429;
   }
 }
 
@@ -317,5 +341,32 @@ export class PlannerApiClient {
       throw new ApiError(res.status, msg);
     }
     return res.text();
+  }
+
+  // Privacy, data portability, retention hygiene & self-service account erasure
+  getPrivacyPreferences(token: string): Promise<PrivacyPreferences> {
+    return this.request<PrivacyPreferences>('GET', '/privacy/preferences', { token });
+  }
+
+  setPrivacyPreferences(
+    token: string,
+    input: { sessionRetentionDays: number },
+  ): Promise<PrivacyPreferences> {
+    return this.request<PrivacyPreferences>('PUT', '/privacy/preferences', {
+      token,
+      body: input,
+    });
+  }
+
+  exportUserData(token: string): Promise<UserDataExport> {
+    return this.request<UserDataExport>('GET', '/privacy/data-export', { token });
+  }
+
+  purgeExpired(token: string): Promise<PurgeResult> {
+    return this.request<PurgeResult>('POST', '/privacy/purge-expired', { token });
+  }
+
+  deleteAccount(token: string, password: string): Promise<void> {
+    return this.request<void>('DELETE', '/account', { token, body: { password } });
   }
 }

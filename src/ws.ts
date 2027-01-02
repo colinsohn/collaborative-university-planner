@@ -295,8 +295,13 @@ export class RealtimeHub {
   attachToServer(
     server: Server,
     authenticateBearer: (rawToken: string) => Promise<User | null>,
+    options?: { checkUpgradeAllowed?: (req: IncomingMessage) => boolean },
   ): void {
     server.on('upgrade', (req: IncomingMessage, socket: Duplex, head: Buffer) => {
+      if (options?.checkUpgradeAllowed && !options.checkUpgradeAllowed(req)) {
+        rejectUpgrade(socket, 429, 'Too Many Requests');
+        return;
+      }
       void this.handleUpgrade(req, socket, head, authenticateBearer);
     });
     server.on('close', () => {
@@ -570,6 +575,21 @@ export class RealtimeHub {
       }
     }
     return event;
+  }
+
+  disconnectUser(userId: string, code = 1008, reason = 'Account session terminated'): number {
+    const sockets = this.connectionsByUser.get(userId);
+    if (!sockets) return 0;
+    const targets = [...sockets];
+    for (const conn of targets) {
+      this.closeConnection(conn, code, reason);
+    }
+    for (const [ticket, rec] of this.tickets) {
+      if (rec.user.id === userId) {
+        this.tickets.delete(ticket);
+      }
+    }
+    return targets.length;
   }
 
   closeAll(): void {

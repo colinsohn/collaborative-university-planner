@@ -3,6 +3,7 @@ import {
   ApiError,
   type CalendarExportConsent,
   type GroupInvitation,
+  type PrivacyPreferences,
   type StudyGroup,
 } from '../api.ts';
 
@@ -15,6 +16,7 @@ export interface CollaborationPanelProps {
   invitations: GroupInvitation[];
   activeCalendar: ActiveCalendar;
   exportConsent: CalendarExportConsent;
+  privacyPreferences: PrivacyPreferences;
   onSelectCalendar: (next: ActiveCalendar) => void;
   onCreateGroup: (name: string) => Promise<void>;
   onInviteMember: (groupId: string, email: string) => Promise<void>;
@@ -24,6 +26,9 @@ export interface CollaborationPanelProps {
     includeGroupSessions: boolean;
   }) => Promise<void>;
   onExportIcs: () => Promise<void>;
+  onUpdatePrivacyPreferences: (sessionRetentionDays: number) => Promise<void>;
+  onExportUserData: () => Promise<void>;
+  onDeleteAccount: (password: string) => Promise<void>;
 }
 
 export function CollaborationPanel({
@@ -31,15 +36,21 @@ export function CollaborationPanel({
   invitations,
   activeCalendar,
   exportConsent,
+  privacyPreferences,
   onSelectCalendar,
   onCreateGroup,
   onInviteMember,
   onRespondInvitation,
   onUpdateExportConsent,
   onExportIcs,
+  onUpdatePrivacyPreferences,
+  onExportUserData,
+  onDeleteAccount,
 }: CollaborationPanelProps) {
   const [groupName, setGroupName] = useState('');
   const [inviteEmail, setInviteEmail] = useState('');
+  const [deleteOpen, setDeleteOpen] = useState(false);
+  const [deletePassword, setDeletePassword] = useState('');
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<string | null>(null);
 
@@ -110,6 +121,49 @@ export function CollaborationPanel({
       await onExportIcs();
     } catch (err) {
       setError(err instanceof ApiError ? err.message : 'Unable to export calendar');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleRetentionChange(days: number): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      await onUpdatePrivacyPreferences(days);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to update retention setting');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDownloadUserData(): Promise<void> {
+    setBusy(true);
+    setError(null);
+    try {
+      await onExportUserData();
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to download personal data');
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleDeleteAccountSubmit(e: FormEvent<HTMLFormElement>): Promise<void> {
+    e.preventDefault();
+    if (!deletePassword) {
+      setError('Enter your password to confirm account deletion.');
+      return;
+    }
+    setBusy(true);
+    setError(null);
+    try {
+      await onDeleteAccount(deletePassword);
+      setDeletePassword('');
+      setDeleteOpen(false);
+    } catch (err) {
+      setError(err instanceof ApiError ? err.message : 'Unable to delete account');
     } finally {
       setBusy(false);
     }
@@ -282,6 +336,79 @@ export function CollaborationPanel({
         >
           Export .ics Calendar
         </button>
+      </section>
+
+      <section className="panel-card" aria-labelledby="privacy-heading">
+        <h2 id="privacy-heading" className="panel-title">
+          Privacy &amp; Data Controls
+        </h2>
+        <div className="inline-form">
+          <label htmlFor="retention-days" className="field-hint">
+            Past session retention window
+          </label>
+          <select
+            id="retention-days"
+            value={privacyPreferences.sessionRetentionDays}
+            disabled={busy}
+            onChange={(e) => void handleRetentionChange(Number(e.target.value))}
+          >
+            <option value={30}>30 days</option>
+            <option value={90}>90 days</option>
+            <option value={180}>180 days</option>
+            <option value={365}>365 days</option>
+          </select>
+        </div>
+        <button
+          type="button"
+          className="btn"
+          disabled={busy}
+          onClick={() => void handleDownloadUserData()}
+        >
+          Download My Data (JSON)
+        </button>
+        <div className="danger-zone">
+          {!deleteOpen ? (
+            <button
+              type="button"
+              className="btn"
+              disabled={busy}
+              onClick={() => setDeleteOpen(true)}
+            >
+              Delete Account
+            </button>
+          ) : (
+            <form className="inline-form" onSubmit={handleDeleteAccountSubmit}>
+              <label htmlFor="delete-account-password" className="field-hint">
+                Confirm password to permanently delete account
+              </label>
+              <input
+                id="delete-account-password"
+                type="password"
+                autoComplete="current-password"
+                placeholder="Current password"
+                value={deletePassword}
+                onChange={(e) => setDeletePassword(e.target.value)}
+                disabled={busy}
+              />
+              <div className="toolbar-group">
+                <button type="submit" className="btn btn-danger" disabled={busy}>
+                  Confirm Erase
+                </button>
+                <button
+                  type="button"
+                  className="btn"
+                  disabled={busy}
+                  onClick={() => {
+                    setDeleteOpen(false);
+                    setDeletePassword('');
+                  }}
+                >
+                  Cancel
+                </button>
+              </div>
+            </form>
+          )}
+        </div>
       </section>
     </aside>
   );

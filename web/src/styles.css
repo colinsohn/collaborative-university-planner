@@ -61,15 +61,28 @@ body {
 }
 
 button,
-input {
+input,
+select {
   font: inherit;
 }
 
 button:focus-visible,
 input:focus-visible,
+select:focus-visible,
 [tabindex]:focus-visible {
   outline: 3px solid var(--focus-ring);
   outline-offset: 2px;
+}
+
+@media (prefers-reduced-motion: reduce) {
+  *,
+  *::before,
+  *::after {
+    animation-duration: 0.01ms !important;
+    animation-iteration-count: 1 !important;
+    transition-duration: 0.01ms !important;
+    scroll-behavior: auto !important;
+  }
 }
 
 .app-shell {
@@ -517,12 +530,22 @@ input:focus-visible,
   gap: 0.45rem;
 }
 
-.inline-form input {
+.inline-form input,
+.inline-form select {
   padding: 0.45rem 0.65rem;
   border: 1px solid var(--border-strong);
   border-radius: 6px;
   background: var(--bg-surface);
   color: var(--text-primary);
+}
+
+.danger-zone {
+  margin-top: 0.35rem;
+  padding-top: 0.65rem;
+  border-top: 1px solid var(--border);
+  display: flex;
+  flex-direction: column;
+  gap: 0.45rem;
 }
 
 .member-list,
